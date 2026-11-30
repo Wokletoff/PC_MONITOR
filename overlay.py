@@ -8,10 +8,8 @@ from PySide6.QtGui import (QColor, QFont, QFontMetrics, QGuiApplication, QPainte
                            QPixmap, QPolygonF)
 from PySide6.QtWidgets import QWidget
 
-import bg_art
-import config
 from effects import Animator
-from metrics import ALERT_INDEX, GIB, METRICS, SECTION_TITLES, metric_value
+from metrics import GIB, METRICS, SECTION_TITLES
 from themes import THEMES
 
 PAD = 12
@@ -72,25 +70,6 @@ def _vendor_color(sec, name):
     return c.name()
 
 
-def alert_color(cfg, sec, key, d):
-    """Цвет предупреждения/критического значения или None, если значение в норме."""
-    if not cfg["alerts.enabled"]:
-        return None
-    rule = ALERT_INDEX.get((sec, key))
-    if rule is None or not cfg[f"alerts.{rule[0]}.on"]:
-        return None
-    v = metric_value(sec, key, d)
-    if v is None:
-        return None
-    rid, higher_is_bad = rule[0], rule[6]
-    warn, crit = cfg[f"alerts.{rid}.warn"], cfg[f"alerts.{rid}.crit"]
-    if higher_is_bad:
-        level = "crit" if v >= crit else "warn" if v >= warn else None
-    else:
-        level = "crit" if v <= crit else "warn" if v <= warn else None
-    return cfg[f"alerts.color_{level}"] if level else None
-
-
 def section_colors(sec, d, cfg):
     """(цвет подписей, цвет значений) для блока с учётом выбранной палитры."""
     palette = cfg["look.palette"]
@@ -122,40 +101,6 @@ def overlay_effect(cfg):
 def make_overlay_animator(on_frame):
     # в оверлее частицы мельче и прозрачнее, чтобы не мешать читать цифры; 24 кадра/с достаточно
     return Animator(on_frame, fps=24, size_scale=0.85, opacity=0.8, rate_scale=1.8)
-
-
-_BG_CACHE = {}
-
-
-def _background(name, w, h, dpr):
-    """Картинка фона, обрезанная «по заполнению» под размер панели. Масштабируется один раз
-    на размер — дальше берётся из кэша, поэтому на кадр анимации это ничего не стоит."""
-    if name.startswith("@"):  # встроенный фон темы (bg_art.py), рисуется сразу нужного размера
-        key = (name, int(w), int(h), dpr)
-        pm = _BG_CACHE.get(key)
-        if pm is None:
-            pm = QPixmap.fromImage(bg_art.render(name[1:], int(w), int(h), dpr))
-            if len(_BG_CACHE) >= 4:
-                _BG_CACHE.pop(next(iter(_BG_CACHE)))
-            _BG_CACHE[key] = pm
-        return pm
-    path = config.background_path(name)
-    if path is None:
-        return None
-    key = (str(path), path.stat().st_mtime, int(w), int(h), dpr)
-    pm = _BG_CACHE.get(key)
-    if pm is None:
-        src = QPixmap(str(path))
-        if src.isNull():
-            return None
-        tw, th = max(1, int(w * dpr)), max(1, int(h * dpr))
-        scaled = src.scaled(tw, th, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-        pm = scaled.copy((scaled.width() - tw) // 2, (scaled.height() - th) // 2, tw, th)
-        pm.setDevicePixelRatio(dpr)
-        if len(_BG_CACHE) >= 4:  # оверлей и предпросмотр — разные размеры, держим несколько
-            _BG_CACHE.pop(next(iter(_BG_CACHE)))
-        _BG_CACHE[key] = pm
-    return pm
 
 
 def _font(px, bold=False):
@@ -209,8 +154,7 @@ class OverlayModel:
             return
         if rows:
             rows.append(("sep",))
-        rows.append(("title", "FPS", _n(fps.get("fps")),
-                     alert_color(cfg, "fps", "fps", fps) or cfg["look.color_fps"]))
+        rows.append(("title", "FPS", _n(fps.get("fps")), cfg["look.color_fps"]))
         stats = [f"{label}: {_n(fps.get(k))}" for key, label, k in
                  (("stats.avg", "AVG", "avg"), ("stats.low1", "1% Low", "low1"),
                   ("stats.low01", "0.1% Low", "low01")) if cfg[key]]
@@ -235,8 +179,7 @@ class OverlayModel:
         for key in cfg[f"layout.{sec}"]:
             m = by_key.get(key)
             if m and cfg[f"{sec}.{key}"]:
-                rows.append(("kv", m[1], m[2](d) or "—", color,
-                             alert_color(cfg, sec, key, d) or value_color))
+                rows.append(("kv", m[1], m[2](d) or "—", color, value_color))
 
     # ---------- размеры ----------
     def _row_h(self, r):
@@ -274,29 +217,12 @@ class OverlayModel:
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.TextAntialiasing)
 
-        radius, opacity = cfg["look.radius"], cfg["look.opacity"] / 100
-        bg = QColor(cfg["look.bg_color"])
-        dpr = p.device().devicePixelRatioF() * (p.transform().m11() if p.transform().isScaling() else 1)
-        name = cfg["look.bg_image"]
-        if name == "@theme":  # «по теме» — фон текущей темы интерфейса
-            name = "@" + cfg["ui.theme"]
-        image = _background(name, self.width, self.height, dpr) if name else None
+        bg = QColor(12, 12, 14)
+        bg.setAlphaF(cfg["look.opacity"] / 100)
         p.setPen(Qt.NoPen)
-        if image is None:
-            bg.setAlphaF(opacity)
-            p.setBrush(bg)
-            p.drawRoundedRect(QRectF(0, 0, self.width, self.height), radius, radius)
-        else:  # картинка + затемнение цветом фона, чтобы цифры читались
-            path = QPainterPath()
-            path.addRoundedRect(QRectF(0, 0, self.width, self.height), radius, radius)
-            p.save()
-            p.setClipPath(path)
-            p.setOpacity(opacity)
-            p.drawPixmap(QRectF(0, 0, self.width, self.height), image, QRectF(image.rect()))
-            p.setOpacity(1)
-            bg.setAlphaF(opacity * cfg["look.bg_dim"] / 100)
-            p.fillRect(QRectF(0, 0, self.width, self.height), bg)
-            p.restore()
+        p.setBrush(bg)
+        radius = cfg["look.radius"]
+        p.drawRoundedRect(QRectF(0, 0, self.width, self.height), radius, radius)
         if particles is not None:  # анимация между фоном и текстом, не выходя за скругления
             path = QPainterPath()
             path.addRoundedRect(QRectF(0, 0, self.width, self.height), radius, radius)
@@ -408,7 +334,7 @@ def demo_snapshot(t):
         "gpu": {"name": "NVIDIA GeForce RTX 5060 Ti", "load": 95, "temp": 63, "clock": 2426,
                 "voltage": 0.95, "power": 160, "fan_rpm": 1450, "fan_pct": 42, "hotspot": 74,
                 "mem_temp": 70, "mem_clock": 28000, "vram_used": 9.8 * GIB, "vram_total": 16 * GIB},
-        "cpu": {"name": "AMD Ryzen 7 7800X3D 8-Core Processor", "load": 36, "temp": 82,
+        "cpu": {"name": "AMD Ryzen 7 7800X3D 8-Core Processor", "load": 36, "temp": 68,
                 "clock": 4983, "power": 73},
         "ram": {"used": 14.2 * GIB, "total": 32 * GIB, "load": 44, "speed": 6000},
     }

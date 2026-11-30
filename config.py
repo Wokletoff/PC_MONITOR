@@ -2,22 +2,11 @@ import json
 import sys
 from pathlib import Path
 
-from metrics import ALERT_RULES, METRICS
+from metrics import METRICS
 
 # В собранном exe файлы (config.json, lhm/, PresentMon) лежат рядом с exe, а не рядом с .py
 APP_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "config.json"
-
-BACKGROUNDS_DIR = APP_DIR / "backgrounds"  # сюда копируются выбранные картинки фона
-
-
-def background_path(name):
-    """Полный путь к картинке фона (или None, если не выбрана или файла нет)."""
-    if not name:
-        return None
-    path = BACKGROUNDS_DIR / name
-    return path if path.is_file() else None
-
 
 POSITIONS = ["Вверху слева", "Вверху справа", "Внизу слева", "Внизу справа"]
 
@@ -34,9 +23,6 @@ DEFAULTS = {
     "look.overlay_effects": True,  # анимация сезонных тем на фоне оверлея
     "look.font_size": 12,
     "look.opacity": 80,
-    "look.bg_color": "#0C0C0E",    # цвет фона панели оверлея
-    "look.bg_image": "",           # картинка фона: имя файла в папке backgrounds/ (пусто — без картинки)
-    "look.bg_dim": 45,             # затемнение картинки цветом фона, %
     "look.width": 220,
     "look.radius": 10,
     "look.vendor_colors": True,    # устарело, оставлено для чтения старых config.json
@@ -60,15 +46,6 @@ DEFAULTS = {
     "graph.height": 80,
     "graph.seconds": 10,
 }
-# цветовая подсветка критических значений
-DEFAULTS["alerts.enabled"] = True
-DEFAULTS["alerts.color_warn"] = "#FFC53D"
-DEFAULTS["alerts.color_crit"] = "#FF4D4F"
-for _rid, _label, _unit, _targets, _warn, _crit, _higher in ALERT_RULES:
-    DEFAULTS[f"alerts.{_rid}.on"] = True
-    DEFAULTS[f"alerts.{_rid}.warn"] = _warn
-    DEFAULTS[f"alerts.{_rid}.crit"] = _crit
-
 # порядок блоков в оверлее и показателей внутри блоков (меняется перетаскиванием в настройках)
 DEFAULTS["layout.blocks"] = ["fps", "gpu", "cpu", "ram", "graph"]
 for _section, _items in METRICS.items():

@@ -54,29 +54,3 @@ METRICS = {
 }
 
 SECTION_TITLES = {"gpu": "Видеокарта", "cpu": "Процессор", "ram": "ОЗУ"}
-
-
-# Пороги для цветовой подсветки значений в оверлее.
-# (id, подпись, единица, [(блок, показатель)], предупреждение, критично, «чем больше — тем хуже»)
-ALERT_RULES = [
-    ("gpu_temp", "Температура GPU", " °C", [("gpu", "temp")], 75, 85, True),
-    ("hotspot", "Hotspot GPU", " °C", [("gpu", "hotspot")], 90, 100, True),
-    ("mem_temp", "Темп. памяти GPU", " °C", [("gpu", "mem_temp")], 90, 100, True),
-    ("cpu_temp", "Температура CPU", " °C", [("cpu", "temp")], 80, 90, True),
-    ("cpu_load", "Загрузка CPU", " %", [("cpu", "load")], 85, 95, True),
-    ("vram", "Заполнение VRAM", " %", [("gpu", "vram")], 85, 95, True),
-    ("ram", "Заполнение ОЗУ", " %", [("ram", "used"), ("ram", "load")], 85, 95, True),
-    ("fps", "FPS ниже", "", [("fps", "fps")], 60, 30, False),
-]
-ALERT_INDEX = {target: rule for rule in ALERT_RULES for target in rule[3]}
-
-
-def metric_value(sec, key, d):
-    """Числовое значение показателя для сравнения с порогом (заполнение памяти — в %)."""
-    if key == "vram":
-        u, t = d.get("vram_used"), d.get("vram_total")
-        return u / t * 100 if u is not None and t else None
-    if sec == "ram" and key == "used":
-        u, t = d.get("used"), d.get("total")
-        return u / t * 100 if u is not None and t else None
-    return d.get(key)
