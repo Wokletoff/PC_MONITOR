@@ -3,27 +3,41 @@ import sys
 import time
 
 from PySide6.QtCore import Property, QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QFont, QGuiApplication, QIcon, QPen, QKeySequence, QLinearGradient, QPainter, QPixmap,
+from PySide6.QtGui import (QColor, QFont, QGuiApplication, QIcon, QPen, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPixmap,
                            QRadialGradient, QShortcut)
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox,
                                QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
                                QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
 
 import config
-from metrics import METRICS
+from metrics import ALERT_RULES, METRICS
 from overlay import (PALETTES, OverlayModel, demo_snapshot, make_overlay_animator, overlay_effect,
                      palette_preview)
+import bg_art
 from effects import EffectLayer
 from themes import THEME, THEMES, build_qss, set_theme
 
 APP_NAME = ("PC", "Мониторинг")  # поменяйте на своё название
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 ACCENT = "#FF6A13"  # фирменный цвет иконки; цвета окна берутся из темы (themes.py)
 
 
 def _metric_fields(sec, show_label):
     return [("toggle", f"{sec}.show", show_label)] + \
            [("toggle", f"{sec}.{key}", label) for key, label, _, _ in METRICS[sec]]
+
+
+_RULES = {r[0]: r for r in ALERT_RULES}
+
+
+def _alert_fields(ids):
+    return [("threshold", f"alerts.{i}.on", _RULES[i][1], i) for i in ids]
+
+
+def _alert_summary(d, ids):
+    parts = [f"{d[f'alerts.{i}.warn']}/{d[f'alerts.{i}.crit']}" if d[f"alerts.{i}.on"] else "выкл."
+             for i in ids]
+    return " · ".join(parts) + _RULES[ids[0]][2]
 
 
 # (группа, [(id, название, значок, подзаголовок списка, поля)])
@@ -40,19 +54,42 @@ PAGES = [
             ("blocks", "layout.blocks", "Порядок блоков в оверлее"),
         ]),
         ("look", "Внешний вид", "◐", "ПАРАМЕТРЫ", [
+            ("section", "Интерфейс", lambda d: THEMES.get(d["ui.theme"], {}).get("name", "")),
             ("theme", "ui.theme", "Тема интерфейса"),
             ("toggle", "ui.effects", "Анимация праздничных тем в окне настроек"),
-            ("toggle", "look.overlay_effects", "Анимация праздничных тем на фоне оверлея"),
+
+            ("section", "Панель оверлея",
+             lambda d: f"шрифт {d['look.font_size']} px · ширина {d['look.width']} · углы {d['look.radius']}"),
             ("spin", "look.font_size", "Размер шрифта", 8, 24, 1, " px"),
-            ("spin", "look.opacity", "Непрозрачность фона", 0, 100, 5, " %"),
             ("spin", "look.width", "Минимальная ширина", 120, 600, 10, " px"),
             ("spin", "look.radius", "Скругление углов", 0, 24, 1, " px"),
+
+            ("section", "Фон", lambda d: f"{_bg_label(d['look.bg_image'])} · {d['look.opacity']} %"),
+            ("color", "look.bg_color", "Цвет фона"),
+            ("spin", "look.opacity", "Непрозрачность фона", 0, 100, 5, " %"),
+            ("bgpicker", "look.bg_image", "Картинка"),
+            ("image", "look.bg_image", "Своя картинка"),
+            ("spin", "look.bg_dim", "Затемнение картинки", 0, 95, 5, " %"),
+            ("toggle", "look.overlay_effects", "Анимация праздничных тем на фоне"),
+
+            ("section", "Цвета текста", lambda d: PALETTES.get(d["look.palette"], {}).get("name", "")),
             ("palette", "look.palette", "Палитра видеокарты и процессора"),
-            ("color", "look.color_fps", "Цвет FPS"),
             ("color", "look.color_gpu", "Свой цвет видеокарты"),
             ("color", "look.color_cpu", "Свой цвет процессора"),
+            ("color", "look.color_fps", "Цвет FPS"),
             ("color", "look.color_ram", "Цвет блока «ОЗУ»"),
             ("color", "look.color_graph", "Цвет графика"),
+        ]),
+        ("alerts", "Предупреждения", "⚠", "ПОРОГИ  ·  ПРЕДУПРЕЖДЕНИЕ / КРИТИЧНО", [
+            ("toggle", "alerts.enabled", "Подсвечивать критические значения"),
+            ("color", "alerts.color_warn", "Цвет предупреждения"),
+            ("color", "alerts.color_crit", "Цвет критического значения"),
+            ("section", "Температуры", lambda d: _alert_summary(d, ("gpu_temp", "hotspot", "mem_temp", "cpu_temp"))),
+            *_alert_fields(("gpu_temp", "hotspot", "mem_temp", "cpu_temp")),
+            ("section", "Загрузка и память", lambda d: _alert_summary(d, ("cpu_load", "vram", "ram"))),
+            *_alert_fields(("cpu_load", "vram", "ram")),
+            ("section", "FPS", lambda d: _alert_summary(d, ("fps",))),
+            *_alert_fields(("fps",)),
         ]),
     ]),
     ("ПОКАЗАТЕЛИ", [
@@ -78,6 +115,16 @@ PAGES = [
         ("diag", "Диагностика", "⚑", "СОСТОЯНИЕ ИСТОЧНИКОВ ДАННЫХ", []),
     ]),
 ]
+
+def _bg_label(name):
+    if not name:
+        return "без картинки"
+    if name == "@theme":
+        return "фон по теме"
+    if name.startswith("@"):
+        return THEMES.get(name[1:], {}).get("name", name[1:])
+    return name
+
 
 # блоки оверлея: (id, название, значок) — из группы «ПОКАЗАТЕЛИ» меню
 BLOCKS = [(pid, title, icon) for caption, pages in PAGES if caption == "ПОКАЗАТЕЛИ"
@@ -292,12 +339,54 @@ class PaletteCard(QAbstractButton):
         p.drawText(QRectF(0, 60, self.width(), 20), Qt.AlignCenter, self.name)
 
 
+class BackgroundCard(QAbstractButton):
+    """Превью встроенного фона. key_fn возвращает, какую тему рисовать (для «По теме» — текущую)."""
+    _cache = {}
+
+    def __init__(self, name, key_fn):
+        super().__init__()
+        self.name, self.key_fn = name, key_fn
+        self.setCheckable(True)
+        self.setFixedSize(128, 80)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def paintEvent(self, _):
+        on, key = self.isChecked(), self.key_fn()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(1.5, 1.5, self.width() - 3, 56)
+        clip = QPainterPath()
+        clip.addRoundedRect(r, 7, 7)
+        p.save()
+        p.setClipPath(clip)
+        if key:
+            dpr = self.devicePixelRatioF()
+            img = self._cache.get((key, dpr))
+            if img is None:
+                img = self._cache[(key, dpr)] = bg_art.render(key, r.width(), r.height(), dpr)
+            p.drawImage(r.topLeft(), img)
+        else:  # «Без картинки» — просто цвет фона и перечёркивание
+            p.fillRect(r, QColor("#0C0C0E"))
+            p.setPen(QPen(QColor(THEME["muted"]), 1.2))
+            p.drawLine(r.bottomLeft() + QPointF(18, -12), r.topRight() + QPointF(-18, 12))
+        p.restore()
+        p.setPen(QPen(QColor(THEME["accent"] if on else THEME["border"]), 2 if on else 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(r, 7, 7)
+        f = QFont(self.font())
+        f.setBold(on)
+        p.setFont(f)
+        p.setPen(QColor(THEME["strong"] if on else THEME["muted"]))
+        p.drawText(QRectF(0, 60, self.width(), 20), Qt.AlignCenter, self.name)
+
+
 class CardPicker(QWidget):
     """Сетка карточек-вариантов (темы, палитры), выбран один."""
     changed = Signal(str)
 
-    def __init__(self, cards):
+    def __init__(self, cards, allow_none=False):
         super().__init__()
+        self.allow_none = allow_none
         from PySide6.QtWidgets import QGridLayout
         grid = QGridLayout(self)
         grid.setContentsMargins(0, 0, 0, 0)
@@ -311,11 +400,164 @@ class CardPicker(QWidget):
             grid.addWidget(card, i // 3, i % 3)
 
     def set_value(self, key):
-        (self.cards.get(key) or next(iter(self.cards.values()))).setChecked(True)
+        card = self.cards.get(key)
+        if card is None and self.allow_none:  # значение не из карточек (например, своя картинка)
+            self.group.setExclusive(False)
+            for c in self.cards.values():
+                c.setChecked(False)
+            self.group.setExclusive(True)
+            return
+        (card or next(iter(self.cards.values()))).setChecked(True)
 
     def refresh(self):
         for card in self.cards.values():
             card.update()
+
+
+class ImagePicker(QWidget):
+    """Кнопка выбора картинки + крестик «убрать». Картинка копируется в папку backgrounds/,
+    чтобы фон не пропал, если исходный файл переместят или удалят."""
+    changed = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(6)
+        self.choose = QPushButton("Выбрать…", objectName="secondary")
+        self.clear = QPushButton("✕", objectName="secondary")
+        for b in (self.choose, self.clear):
+            b.setCursor(Qt.PointingHandCursor)
+            b.setStyleSheet("padding: 5px 12px; font-weight: 500;")
+        self.clear.setToolTip("Убрать картинку")
+        self.choose.clicked.connect(self._pick)
+        self.clear.clicked.connect(lambda: (self.set_value(""), self.changed.emit("")))
+        h.addWidget(self.choose)
+        h.addWidget(self.clear)
+
+    def set_value(self, name):
+        if name.startswith("@"):  # выбран встроенный фон — своя картинка не задана
+            name = ""
+        label = name if len(name) <= 22 else name[:10] + "…" + name[-10:]
+        self.choose.setText(label or "Выбрать…")
+        self.choose.setToolTip(name)
+        self.clear.setVisible(bool(name))
+
+    def _pick(self):
+        import shutil
+        from pathlib import Path
+        path, _ = QFileDialog.getOpenFileName(self, "Картинка фона", "",
+                                              "Изображения (*.png *.jpg *.jpeg *.webp *.bmp *.gif)")
+        if not path:
+            return
+        src = Path(path)
+        config.BACKGROUNDS_DIR.mkdir(exist_ok=True)
+        dst = config.BACKGROUNDS_DIR / src.name
+        if src.resolve() != dst.resolve():
+            n = 1
+            while dst.exists() and dst.stat().st_size != src.stat().st_size:  # другой файл с тем же именем
+                dst = config.BACKGROUNDS_DIR / f"{src.stem}_{n}{src.suffix}"
+                n += 1
+            shutil.copy2(src, dst)
+        self.set_value(dst.name)
+        self.changed.emit(dst.name)
+
+
+class Section(QWidget):
+    """Сворачиваемая группа настроек: заголовок со стрелкой, справа — краткая сводка
+    текущих значений и точка, если в группе есть неприменённые изменения."""
+
+    def __init__(self, title, expanded=False):
+        super().__init__()
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        self.header = QPushButton(objectName="section")
+        self.header.setCursor(Qt.PointingHandCursor)
+        self.header.setFixedHeight(48)
+        h = QHBoxLayout(self.header)
+        h.setContentsMargins(20, 0, 24, 0)
+        h.setSpacing(10)
+        self.arrow = QLabel(objectName="secarrow")
+        self.arrow.setFixedWidth(12)
+        h.addWidget(self.arrow)
+        h.addWidget(QLabel(title, objectName="sectitle"))
+        h.addStretch()
+        self.summary = QLabel(objectName="secsummary")
+        h.addWidget(self.summary)
+        self.body = QWidget(objectName="secbody")
+        self.body.setAttribute(Qt.WA_StyledBackground)
+        self.body_layout = QVBoxLayout(self.body)
+        self.body_layout.setContentsMargins(0, 0, 0, 0)
+        self.body_layout.setSpacing(0)
+        v.addWidget(self.header)
+        v.addWidget(self.body)
+        self.header.clicked.connect(lambda: self.set_expanded(not self.body.isVisible()))
+        self.set_expanded(expanded)
+
+    def set_expanded(self, on):
+        self.body.setVisible(on)
+        self.arrow.setText("▾" if on else "▸")
+
+    def set_summary(self, text, changed):
+        dot = f"<span style='color:{THEME['accent']}'>●</span>&nbsp; " if changed else ""
+        self.summary.setText(dot + text)
+
+
+class ThresholdControl(QWidget):
+    """Переключатель + два порога: предупреждение и критично. Точки слева — цвета подсветки."""
+
+    def __init__(self, rule, on_change):
+        super().__init__()
+        rid, _label, unit, _targets, _w, _c, higher = rule
+        self.rid, self.on_change = rid, on_change
+        from PySide6.QtWidgets import QSizePolicy
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.setFixedWidth(236)  # одинаковая ширина — столбцы порогов ровные во всех строках
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(6)
+        h.addStretch()
+        self.toggle = Toggle()
+        self.toggle.toggled.connect(self._toggled)
+        h.addWidget(self.toggle)
+        h.addSpacing(4)
+        self.dots, self.spins = {}, {}
+        top = 300 if rid == "fps" else 100 if unit.strip() == "%" else 120
+        sign = "≤" if not higher else "≥"
+        for level, tip in (("warn", "Предупреждение"), ("crit", "Критично")):
+            dot = QLabel("●")
+            spin = QSpinBox()
+            spin.setRange(1, top)
+            spin.setPrefix(sign)
+            spin.setSuffix(unit)
+            spin.setAlignment(Qt.AlignCenter)
+            spin.setToolTip(f"{tip}: {'не больше' if not higher else 'от'} этого значения")
+            spin.setObjectName("thr")  # компактный стиль и ширина — в themes.py
+            spin.valueChanged.connect(lambda v, lv=level: self.on_change(f"alerts.{self.rid}.{lv}", v))
+            h.addWidget(dot)
+            h.addWidget(spin)
+            self.dots[level], self.spins[level] = dot, spin
+
+    def _toggled(self, on):
+        for sp in self.spins.values():
+            sp.setEnabled(on)
+        self.on_change(f"alerts.{self.rid}.on", on)
+
+    def set_on(self, on):
+        self.toggle.set_silent(on)
+        for sp in self.spins.values():
+            sp.setEnabled(bool(on))
+
+    def set_level(self, level, value):
+        sp = self.spins[level]
+        sp.blockSignals(True)
+        sp.setValue(value)
+        sp.blockSignals(False)
+
+    def set_colors(self, warn, crit):
+        self.dots["warn"].setStyleSheet(f"color: {warn};")
+        self.dots["crit"].setStyleSheet(f"color: {crit};")
 
 
 class DragHandle(QWidget):
@@ -426,7 +668,9 @@ class SettingsWindow(QWidget):
         self.saved, self.draft = dict(cfg), dict(cfg)
         self.setters, self.page_rows, self.sub_labels = {}, {}, {}
         self.nav, self.page_lists, self._diag = {}, {}, None
-        self.block_lists = []  # все списки порядка блоков (меню и «Общие») — держим их синхронными
+        self.block_lists = []
+        self.sections = []  # [(Section, функция сводки, ключи настроек группы)]
+        self.threshold_controls = []  # все списки порядка блоков (меню и «Общие») — держим их синхронными
         self.hide_on_close = True
 
         self.setObjectName("root")
@@ -562,7 +806,19 @@ class SettingsWindow(QWidget):
         iv.setSpacing(0)
         rows = []
         sortable = SortableList() if pid in METRICS else None  # показатели GPU/CPU/ОЗУ
+        target, section = iv, None  # куда класть строки: в страницу или в текущую группу
+        first_section = True
         for i, f in enumerate(fields):
+            if f[0] == "section":
+                section = Section(f[1], expanded=first_section)  # первая группа на странице открыта
+                first_section = False
+                self.sections.append((section, f[2], []))
+                iv.addWidget(section)
+                target = section.body_layout
+                continue
+            if section is not None:
+                keys = [f"alerts.{f[3]}.{x}" for x in ("on", "warn", "crit")] if f[0] == "threshold" else [f[1]]
+                self.sections[-1][2].extend(k for k in keys if k not in self.sections[-1][2])
             if f[0] == "blocks":  # заголовок + список блоков, которые можно перетаскивать
                 head = QFrame(objectName="row")
                 head.setFixedHeight(46)
@@ -571,18 +827,18 @@ class SettingsWindow(QWidget):
                 hl.addWidget(QLabel(f[2]))
                 hl.addStretch()
                 hl.addWidget(QLabel("перетаскивайте", objectName="muted"))
-                iv.addWidget(head)
-                iv.addWidget(self._blocks_list())
+                target.addWidget(head)
+                target.addWidget(self._blocks_list())
                 rows.append((f[1], head))
                 continue
-            if f[0] in ("theme", "palette"):  # высокая строка: подпись сверху, карточки тем под ней
+            if f[0] in ("theme", "palette", "bgpicker"):  # высокая строка: подпись сверху, карточки тем под ней
                 row = QFrame(objectName="row")
                 rl = QVBoxLayout(row)
                 rl.setContentsMargins(24, 14, 24, 16)
                 rl.setSpacing(12)
                 rl.addWidget(QLabel(f[2]))
                 rl.addWidget(self._control(f), 0, Qt.AlignLeft)
-                iv.addWidget(row)
+                target.addWidget(row)
                 rows.append((f[1], row))
                 continue
             row = QFrame(objectName="row")
@@ -601,7 +857,7 @@ class SettingsWindow(QWidget):
             if sortable and i:
                 sortable.add(f[1].split(".", 1)[1], row, handle)
             else:
-                iv.addWidget(row)
+                target.addWidget(row)
             rows.append((f[1], row))
         if sortable:
             iv.addWidget(sortable)
@@ -659,6 +915,25 @@ class SettingsWindow(QWidget):
             w.changed.connect(lambda v, k=key: self._set(k, v))
             self.setters[key] = w.set_value
             self.palette_picker = w
+        elif kind == "image":
+            w = ImagePicker()
+            w.changed.connect(lambda v, k=key: self._set_shared(k, v))
+            self._add_setter(key, w.set_value)
+        elif kind == "bgpicker":
+            cards = {"": BackgroundCard("Без картинки", lambda: None),
+                     "@theme": BackgroundCard("По теме", lambda: self.draft["ui.theme"])}
+            cards.update({f"@{k}": BackgroundCard(THEMES[k]["name"], lambda k=k: k) for k in bg_art.ART})
+            w = CardPicker(cards, allow_none=True)
+            w.changed.connect(lambda v, k=key: self._set_shared(k, v))
+            self._add_setter(key, w.set_value)
+            self.bg_picker = w
+        elif kind == "threshold":
+            rid = f[3]
+            w = ThresholdControl(_RULES[rid], self._set)
+            self.setters[f"alerts.{rid}.on"] = w.set_on
+            self.setters[f"alerts.{rid}.warn"] = lambda v, w=w: w.set_level("warn", v)
+            self.setters[f"alerts.{rid}.crit"] = lambda v, w=w: w.set_level("crit", v)
+            self.threshold_controls.append(w)
         elif kind == "action":
             w = QPushButton(f[3], objectName="secondary")
             w.setCursor(Qt.PointingHandCursor)
@@ -708,6 +983,15 @@ class SettingsWindow(QWidget):
             m.show()
             self._marks.append(m)
         QTimer.singleShot(2500, lambda: [m.close() for m in self._marks])
+
+    def _add_setter(self, key, fn):
+        """Несколько элементов на одну настройку (карточки фонов + своя картинка)."""
+        prev = self.setters.get(key)
+        self.setters[key] = fn if prev is None else (lambda v, a=prev, b=fn: (a(v), b(v)))
+
+    def _set_shared(self, key, value):
+        self.setters[key](value)  # обновить и соседний элемент этой же настройки
+        self._set(key, value)
 
     def _blocks_list(self):
         lst = SortableList()
@@ -797,6 +1081,8 @@ class SettingsWindow(QWidget):
         self.draft[key] = list(value) if isinstance(value, list) else value
         if key == "ui.theme":
             self._apply_theme(value)  # тема видна сразу, «Отмена» вернёт прежнюю
+            if hasattr(self, "bg_picker"):
+                self.bg_picker.refresh()  # карточка «По теме» показывает фон новой темы
         if key == "ui.effects":
             self._sync_effects()
         if key.startswith("look.color_") and hasattr(self, "palette_picker"):
@@ -830,12 +1116,25 @@ class SettingsWindow(QWidget):
                 row.setEnabled(self.draft["look.palette"] == "custom")
             elif k in ("ui.effects", "look.overlay_effects"):
                 row.setEnabled(seasonal)
+            elif k == "look.bg_dim":
+                row.setEnabled(bool(self.draft["look.bg_image"]))
+        for k, row in self.page_rows.get("alerts", []):
+            if k != "alerts.enabled":
+                row.setEnabled(self.draft["alerts.enabled"])
+        for w in self.threshold_controls:
+            w.set_colors(self.draft["alerts.color_warn"], self.draft["alerts.color_crit"])
+
+    def _refresh_sections(self):
+        for section, summary_fn, keys in self.sections:
+            changed = any(self.draft[k] != self.saved.get(k) for k in keys if k in self.draft)
+            section.set_summary(summary_fn(self.draft), changed)
 
     def _update_changed(self):
         n = sum(self.draft[k] != self.saved.get(k) for k in self.draft)
         self.changed_lbl.setText(f"<span style='color:{THEME['muted']}'>Изменено</span>&nbsp; <b>{n}</b>")
         self.apply_btn.setEnabled(n > 0)
         self.status_lbl.setText("черновик" if n else "применено")
+        self._refresh_sections()
 
     def showEvent(self, e):
         super().showEvent(e)
