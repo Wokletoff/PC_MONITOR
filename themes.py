@@ -116,6 +116,11 @@ QPushButton#ghost:hover {{ background: {t['hover']}; color: {t['strong']}; }}
 #pagesub {{ color: {t['muted']}; font-family: Consolas, monospace; font-size: 12px; }}
 #caption2 {{ color: {t['caption']}; font-size: 11px; font-weight: 600; padding: 16px 24px 10px 24px;
              border-bottom: 1px solid {t['row']}; }}
+QPushButton#settingsGroup {{text-align: left; color: {t['text']}; background: {t['panel']}; font-size: 14px; font-weight: 400; padding: 16px 24px 10px 24px; border: none; border-bottom: 1px solid {t['border']};}}
+QPushButton#settingsGroup:hover, QPushButton#metricGroup:hover {{ background: {t['hover']}; }}
+QPushButton#metricGroup {{ text-align: left; color: {t['muted']}; background: {t['panel']}; font-size: 11px; padding: 8px 40px; border: none; border-bottom: 1px solid {t['border']}; }}
+QPushButton#metricGroup:checked {{ color: {t['accent']}; }}
+#metricItem[drag="true"] {{ border: 1px solid {t['accent']}; background: {t['checked']}; }}
 #capinline {{ color: {t['caption']}; font-size: 11px; font-weight: 600; }}
 #row {{ background: transparent; border-bottom: 1px solid {t['row']}; }}
 #row QLabel:disabled {{ color: {t['disabled']}; }}

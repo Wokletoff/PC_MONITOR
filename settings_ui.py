@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QChe
                                QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
 
 import config
+import indication
 from metrics import METRICS
 from overlay import (PALETTES, OverlayModel, demo_snapshot, make_overlay_animator, overlay_effect,
                      palette_preview)
@@ -26,6 +27,17 @@ def _metric_fields(sec, show_label):
            [("toggle", f"{sec}.{key}", label) for key, label, _, _ in METRICS[sec]]
 
 
+def _indication_fields(rule):
+    key, _, _, _, maximum, unit = rule
+    prefix = f"ind.{key}."
+    return [("toggle", prefix+"enabled", "Подсвечивать показатель"),
+            ("spin", prefix+"warning", "Предупреждение от", 0, maximum-1, 1, unit),
+            ("spin", prefix+"critical", "Критическое от", 1, maximum, 1, unit)]
+
+
+INDICATION_RULES = {rule[0]: rule for rule in indication.RULES}
+
+
 # (группа, [(id, название, значок, подзаголовок списка, поля)])
 PAGES = [
     ("ОВЕРЛЕЙ", [
@@ -39,20 +51,29 @@ PAGES = [
             ("spin", "general.interval", "Интервал обновления", 100, 2000, 50, " мс"),
             ("blocks", "layout.blocks", "Порядок блоков в оверлее"),
         ]),
-        ("look", "Внешний вид", "◐", "ПАРАМЕТРЫ", [
+        ("look", "Внешний вид", "◐", "", [
+            ("group", "", "Тема интерфейса"),
             ("theme", "ui.theme", "Тема интерфейса"),
             ("toggle", "ui.effects", "Анимация праздничных тем в окне настроек"),
+            ("group", "", "Оформление оверлея"),
             ("toggle", "look.overlay_effects", "Анимация праздничных тем на фоне оверлея"),
             ("spin", "look.font_size", "Размер шрифта", 8, 24, 1, " px"),
             ("spin", "look.opacity", "Непрозрачность фона", 0, 100, 5, " %"),
             ("spin", "look.width", "Минимальная ширина", 120, 600, 10, " px"),
             ("spin", "look.radius", "Скругление углов", 0, 24, 1, " px"),
+            ("group", "", "Палитра ГП и ЦП"),
             ("palette", "look.palette", "Палитра видеокарты и процессора"),
-            ("color", "look.color_fps", "Цвет FPS"),
             ("color", "look.color_gpu", "Свой цвет видеокарты"),
             ("color", "look.color_cpu", "Свой цвет процессора"),
+            ("group", "", "Цвета остальных блоков"),
+            ("color", "look.color_fps", "Цвет FPS"),
             ("color", "look.color_ram", "Цвет блока «ОЗУ»"),
             ("color", "look.color_graph", "Цвет графика"),
+            ("group", "", "Цветовая индикация — общие"),
+            ("toggle", "ind.enabled", "Включить цветовую индикацию"),
+            ("color", "ind.warning_color", "Предупреждение"),
+            ("color", "ind.critical_color", "Критическое значение"),
+            ("spin", "ind.hysteresis", "Гистерезис (°C / п. п.)", 0, 10, 1, ""),
         ]),
     ]),
     ("ПОКАЗАТЕЛИ", [
@@ -417,12 +438,39 @@ class SortableList(QWidget):
         w.update()
 
 
+class CollapsibleGroup(QWidget):
+    """Независимо раскрываемая группа; состояние не меняет конфигурацию."""
+    def __init__(self, title, compact=False):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.title = title
+        self.header = QPushButton(objectName="metricGroup" if compact else "settingsGroup")
+        self.header.setCheckable(True)
+        self.header.setCursor(Qt.PointingHandCursor)
+        self.content = QWidget()
+        self.body = QVBoxLayout(self.content)
+        self.body.setContentsMargins(0, 0, 0, 0)
+        self.body.setSpacing(0)
+        layout.addWidget(self.header)
+        layout.addWidget(self.content)
+        self.header.toggled.connect(self._expand)
+        self._expand(False)
+
+    def _expand(self, opened):
+        self.header.setText(("▾  " if opened else "▸  ") + self.title)
+        self.content.setVisible(opened)
+
+
 class SettingsWindow(QWidget):
     applied = Signal(dict)
 
     def __init__(self, cfg, hub):
         super().__init__()
         self.hub = hub
+        self.indicator = indication.Indicator()
+        self._preview_demo = None
         self.saved, self.draft = dict(cfg), dict(cfg)
         self.setters, self.page_rows, self.sub_labels = {}, {}, {}
         self.nav, self.page_lists, self._diag = {}, {}, None
@@ -554,7 +602,8 @@ class SettingsWindow(QWidget):
         v.addWidget(head)
         if pid in METRICS:
             caption += "  ·  ПОРЯДОК МЕНЯЕТСЯ ПЕРЕТАСКИВАНИЕМ"
-        v.addWidget(QLabel(caption, objectName="caption2"))
+        if caption:
+            v.addWidget(QLabel(caption, objectName="caption2"))
 
         inner = QWidget(objectName="rows")
         iv = QVBoxLayout(inner)
@@ -562,7 +611,13 @@ class SettingsWindow(QWidget):
         iv.setSpacing(0)
         rows = []
         sortable = SortableList() if pid in METRICS else None  # показатели GPU/CPU/ОЗУ
+        target = iv
         for i, f in enumerate(fields):
+            if f[0] == "group":
+                section = CollapsibleGroup(f[2])
+                iv.addWidget(section)
+                target = section.body
+                continue
             if f[0] == "blocks":  # заголовок + список блоков, которые можно перетаскивать
                 head = QFrame(objectName="row")
                 head.setFixedHeight(46)
@@ -582,7 +637,7 @@ class SettingsWindow(QWidget):
                 rl.setSpacing(12)
                 rl.addWidget(QLabel(f[2]))
                 rl.addWidget(self._control(f), 0, Qt.AlignLeft)
-                iv.addWidget(row)
+                target.addWidget(row)
                 rows.append((f[1], row))
                 continue
             row = QFrame(objectName="row")
@@ -599,9 +654,32 @@ class SettingsWindow(QWidget):
             rl.addStretch()
             rl.addWidget(self._control(f))
             if sortable and i:
-                sortable.add(f[1].split(".", 1)[1], row, handle)
+                rule = INDICATION_RULES.get(f[1])
+                item = row
+                if rule:
+                    item = QWidget(objectName="metricItem")
+                    item_layout = QVBoxLayout(item)
+                    item_layout.setContentsMargins(0, 0, 0, 0)
+                    item_layout.setSpacing(0)
+                    item_layout.addWidget(row)
+                    title = "Цветовая индикация"
+                    if f[1] == "ram.load":
+                        title += " (загрузка и использовано)"
+                    section = CollapsibleGroup(title, compact=True)
+                    item_layout.addWidget(section)
+                    for field in _indication_fields(rule):
+                        setting = QFrame(objectName="row")
+                        setting.setFixedHeight(46)
+                        sl = QHBoxLayout(setting)
+                        sl.setContentsMargins(42, 0, 24, 0)
+                        sl.addWidget(QLabel(field[2]))
+                        sl.addStretch()
+                        sl.addWidget(self._control(field))
+                        section.body.addWidget(setting)
+                        rows.append((field[1], setting))
+                sortable.add(f[1].split(".", 1)[1], item, handle)
             else:
-                iv.addWidget(row)
+                target.addWidget(row)
             rows.append((f[1], row))
         if sortable:
             iv.addWidget(sortable)
@@ -795,6 +873,13 @@ class SettingsWindow(QWidget):
 
     def _set(self, key, value):
         self.draft[key] = list(value) if isinstance(value, list) else value
+        if key.startswith("ind."):
+            indication.normalize(self.draft)
+            for k, setter in self.setters.items():
+                if k.startswith("ind.") and k != key:
+                    setter(self.draft[k])
+            if self.draft[key] != value:
+                self.setters[key](self.draft[key])
         if key == "ui.theme":
             self._apply_theme(value)  # тема видна сразу, «Отмена» вернёт прежнюю
         if key == "ui.effects":
@@ -806,6 +891,7 @@ class SettingsWindow(QWidget):
         self._tick()
 
     def _load_controls(self):
+        indication.normalize(self.draft)
         self._apply_theme(self.draft["ui.theme"])
         for key, setter in self.setters.items():
             setter(self.draft[key])
@@ -830,6 +916,17 @@ class SettingsWindow(QWidget):
                 row.setEnabled(self.draft["look.palette"] == "custom")
             elif k in ("ui.effects", "look.overlay_effects"):
                 row.setEnabled(seasonal)
+
+        for pid, rows in self.page_rows.items():
+            for k, row in rows:
+                if not k.startswith("ind.") or k == "ind.enabled":
+                    continue
+                enabled = self.draft["ind.enabled"]
+                if pid in METRICS:
+                    enabled = enabled and self.draft[f"{pid}.show"]
+                if k.endswith((".warning", ".critical")):
+                    enabled = enabled and self.draft[k.rsplit(".", 1)[0]+".enabled"]
+                row.setEnabled(enabled)
 
     def _update_changed(self):
         n = sum(self.draft[k] != self.saved.get(k) for k in self.draft)
@@ -866,7 +963,10 @@ class SettingsWindow(QWidget):
             return
         live = self.hub.get(self.draft)
         snap = demo_snapshot(time.time()) if self.demo.isChecked() else live
-        self.canvas.set_model(OverlayModel(snap, self.draft))
+        if self._preview_demo != self.demo.isChecked():
+            self.indicator = indication.Indicator()
+            self._preview_demo = self.demo.isChecked()
+        self.canvas.set_model(OverlayModel(snap, self.draft, self.indicator))
         status = (live.get("fps") or {}).get("status")
         self.sub_labels["fps"].setText(f"PresentMon: {status}" if status else "")
         self._refresh_diag()

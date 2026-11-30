@@ -9,6 +9,7 @@ from PySide6.QtGui import (QColor, QFont, QFontMetrics, QGuiApplication, QPainte
 from PySide6.QtWidgets import QWidget
 
 from effects import Animator
+from indication import Indicator
 from metrics import GIB, METRICS, SECTION_TITLES
 from themes import THEMES
 
@@ -127,10 +128,13 @@ def _n(v, pattern="{:.0f}"):
 
 
 class OverlayModel:
-    def __init__(self, snap, cfg):
+    def __init__(self, snap, cfg, indicator=None):
         self.snap, self.cfg = snap, cfg
         self.f, self.m = _fonts(cfg["look.font_size"])
+        self.indicator = indicator or Indicator()
+        self.indicator.begin(cfg)
         self.rows = self._compose()
+        self.indicator.end()
         self.width = max(cfg["look.width"], max((self._row_w(r) for r in self.rows), default=0) + 2 * PAD)
         self.height = sum(self._row_h(r) for r in self.rows) + 2 * PAD
 
@@ -179,7 +183,7 @@ class OverlayModel:
         for key in cfg[f"layout.{sec}"]:
             m = by_key.get(key)
             if m and cfg[f"{sec}.{key}"]:
-                rows.append(("kv", m[1], m[2](d) or "—", color, value_color))
+                rows.append(("kv", m[1], m[2](d) or "—", color, self.indicator.color(sec, key, d, value_color)))
 
     # ---------- размеры ----------
     def _row_h(self, r):
@@ -349,14 +353,16 @@ class OverlayWindow(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.model = None
+        self.indicator = Indicator()
         self._cfg, self._w = None, 0
         self.anim = make_overlay_animator(lambda _: self.update())
 
     def refresh(self, snap, cfg, visible=True):
         if not (visible and cfg["general.enabled"]):
             self.hide()
+            self.indicator = Indicator()
             return
-        self.model = OverlayModel(snap, cfg)
+        self.model = OverlayModel(snap, cfg, self.indicator)
         # ширина только растёт (сбрасывается при смене настроек), иначе окно
         # дёргается каждый раз, когда меняется длина какого-нибудь числа
         if cfg is not self._cfg:

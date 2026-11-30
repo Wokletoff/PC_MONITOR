@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 from metrics import METRICS
+import indication
 
 # В собранном exe файлы (config.json, lhm/, PresentMon) лежат рядом с exe, а не рядом с .py
 APP_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
@@ -46,6 +47,7 @@ DEFAULTS = {
     "graph.height": 80,
     "graph.seconds": 10,
 }
+DEFAULTS.update(indication.DEFAULTS)
 # порядок блоков в оверлее и показателей внутри блоков (меняется перетаскиванием в настройках)
 DEFAULTS["layout.blocks"] = ["fps", "gpu", "cpu", "ram", "graph"]
 for _section, _items in METRICS.items():
@@ -79,7 +81,7 @@ def load(path=CONFIG_PATH):
     if "look.palette" not in data and data.get("look.vendor_colors") is False:
         data["look.palette"] = "custom"  # раньше фирменные цвета были выключены — значит, свои
     cfg.update(data)
-    return cfg
+    return indication.normalize(cfg)
 
 
 def save(cfg, path=CONFIG_PATH):
