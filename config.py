@@ -10,6 +10,11 @@ APP_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path
 CONFIG_PATH = APP_DIR / "config.json"
 
 POSITIONS = ["Вверху слева", "Вверху справа", "Внизу слева", "Внизу справа"]
+GAME_OVERLAY_STYLE = "Тесты в играх"
+COMPACT_OVERLAY_STYLE = "Карточки"
+VERTICAL_PANEL_STYLE = "Вертикальная панель"
+OVERLAY_STYLES = ["Классика", GAME_OVERLAY_STYLE, COMPACT_OVERLAY_STYLE, VERTICAL_PANEL_STYLE]
+DIAL_SIZE_RANGE = (60, 100)
 
 DEFAULTS = {
     "general.enabled": True,
@@ -22,6 +27,8 @@ DEFAULTS = {
     "ui.theme": "graphite",        # тема окна настроек (themes.py)
     "ui.effects": True,            # анимация сезонных тем в окне настроек
     "look.overlay_effects": True,  # анимация сезонных тем на фоне оверлея
+    "look.style": OVERLAY_STYLES[0],
+    "look.dial_size": DIAL_SIZE_RANGE[1],
     "look.font_size": 12,
     "look.opacity": 80,
     "look.width": 220,
@@ -64,6 +71,15 @@ def sanitize(data):
     for k, v in data.items():
         if k not in DEFAULTS or type(v) is not type(DEFAULTS[k]):
             continue
+        if k == "look.style":
+            if v in ("Компактная строка", "Мини-шкалы", "Мини-графики"):
+                v = COMPACT_OVERLAY_STYLE
+            elif v == "Горизонтальная панель":
+                v = VERTICAL_PANEL_STYLE
+            if v not in OVERLAY_STYLES:
+                continue
+        if k == "look.dial_size":
+            v = max(DIAL_SIZE_RANGE[0], min(DIAL_SIZE_RANGE[1], v))
         if isinstance(v, list):
             known = DEFAULTS[k]
             v = list(dict.fromkeys(x for x in v if x in known))

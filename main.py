@@ -106,13 +106,26 @@ def main():
     state = {"cfg": config.load(), "visible": True}
 
     hub = SensorHub(lambda: state["cfg"]["general.interval"])
-    hub.start()
     overlay = OverlayWindow()
     settings = SettingsWindow(state["cfg"], hub)
+    live_preview = False
+
+    def overlay_enabled():
+        return state["visible"] and state["cfg"]["general.enabled"]
+
+    def sync_polling():
+        hub.set_polling(overlay_enabled() or live_preview)
+
+    def on_live_preview(active):
+        nonlocal live_preview
+        live_preview = active
+        sync_polling()
+
+    settings.live_preview_changed.connect(on_live_preview)
 
     def tick():
         cfg = state["cfg"]
-        if not (state["visible"] and cfg["general.enabled"]):
+        if not overlay_enabled():
             overlay.hide()  # оверлей скрыт — статистику FPS не считаем
             return
         overlay.refresh(hub.get(cfg), cfg)
@@ -124,6 +137,7 @@ def main():
     def on_apply(cfg):
         state["cfg"] = cfg
         timer.setInterval(cfg["general.interval"])
+        sync_polling()
         tick()
 
     settings.applied.connect(on_apply)
@@ -140,6 +154,7 @@ def main():
 
         def toggle_overlay(on):
             state["visible"] = on
+            sync_polling()
             tick()
 
         toggle_act.toggled.connect(toggle_overlay)
@@ -181,6 +196,8 @@ def main():
     app.aboutToQuit.connect(hub.stop)
     if "--hidden" not in sys.argv:
         settings.show()
+    sync_polling()
+    hub.start()
     tick()
     sys.exit(app.exec())
 
