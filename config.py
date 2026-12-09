@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -7,9 +8,19 @@ import indication
 
 # В собранном exe файлы (config.json, lhm/, PresentMon) лежат рядом с exe, а не рядом с .py
 APP_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
-CONFIG_PATH = APP_DIR / "config.json"
+USER_DIR = APP_DIR
+if sys.platform.startswith("linux"):
+    xdg_config = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+    USER_DIR = (xdg_config if xdg_config.is_absolute() else Path.home() / ".config") / "pcmonitor"
+CONFIG_PATH = USER_DIR / "config.json"
+LOG_PATH = USER_DIR / "monitor.log"
 
 POSITIONS = ["Вверху слева", "Вверху справа", "Внизу слева", "Внизу справа"]
+GAME_OVERLAY_STYLE = "Тесты в играх"
+COMPACT_OVERLAY_STYLE = "Карточки"
+VERTICAL_PANEL_STYLE = "Вертикальная панель"
+OVERLAY_STYLES = ["Классика", GAME_OVERLAY_STYLE, COMPACT_OVERLAY_STYLE, VERTICAL_PANEL_STYLE]
+DIAL_SIZE_RANGE = (60, 100)
 
 DEFAULTS = {
     "general.enabled": True,
@@ -22,6 +33,8 @@ DEFAULTS = {
     "ui.theme": "graphite",        # тема окна настроек (themes.py)
     "ui.effects": True,            # анимация сезонных тем в окне настроек
     "look.overlay_effects": True,  # анимация сезонных тем на фоне оверлея
+    "look.style": OVERLAY_STYLES[0],
+    "look.dial_size": DIAL_SIZE_RANGE[1],
     "look.font_size": 12,
     "look.opacity": 80,
     "look.width": 220,
@@ -47,6 +60,8 @@ DEFAULTS = {
     "graph.height": 80,
     "graph.seconds": 10,
 }
+if sys.platform.startswith("linux"):
+    DEFAULTS.update({"fps.show": False, "graph.show": False})
 DEFAULTS.update(indication.DEFAULTS)
 # порядок блоков в оверлее и показателей внутри блоков (меняется перетаскиванием в настройках)
 DEFAULTS["layout.blocks"] = ["fps", "gpu", "cpu", "ram", "graph"]
@@ -61,9 +76,20 @@ def sanitize(data):
     """Берём только известные ключи с правильным типом — защита от битого/чужого файла.
     В списках порядка выкидываем неизвестное и дописываем в конец новые пункты."""
     out = {}
+    if not isinstance(data, dict):
+        return out
     for k, v in data.items():
         if k not in DEFAULTS or type(v) is not type(DEFAULTS[k]):
             continue
+        if k == "look.style":
+            if v in ("Компактная строка", "Мини-шкалы", "Мини-графики"):
+                v = COMPACT_OVERLAY_STYLE
+            elif v == "Горизонтальная панель":
+                v = VERTICAL_PANEL_STYLE
+            if v not in OVERLAY_STYLES:
+                continue
+        if k == "look.dial_size":
+            v = max(DIAL_SIZE_RANGE[0], min(DIAL_SIZE_RANGE[1], v))
         if isinstance(v, list):
             known = DEFAULTS[k]
             v = list(dict.fromkeys(x for x in v if x in known))
@@ -85,4 +111,7 @@ def load(path=CONFIG_PATH):
 
 
 def save(cfg, path=CONFIG_PATH):
-    Path(path).write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    target = Path(path)
+    if target == CONFIG_PATH:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -22,6 +22,8 @@ from ctypes import wintypes
 import psutil
 
 from config import APP_DIR
+from sensor_hub import PollingSensorHub
+from sensor_nvml import NvmlReader
 
 # dll можно положить в папку lhm/ или прямо рядом с main.py
 LHM_DLL = next((p for p in (APP_DIR / "lhm" / "LibreHardwareMonitorLib.dll",
@@ -167,45 +169,6 @@ class PdhCounters:
             except self.pdh.error:
                 pass
         return load, vram, perf
-
-
-# ======================= NVIDIA =======================
-
-class NvmlReader:
-    def __init__(self):
-        import pynvml as nv
-        nv.nvmlInit()
-        self.nv = nv
-        self.devices = {}
-        for i in range(nv.nvmlDeviceGetCount()):
-            h = nv.nvmlDeviceGetHandleByIndex(i)
-            name = nv.nvmlDeviceGetName(h)
-            self.devices[name.decode() if isinstance(name, bytes) else name] = h
-
-    def read(self, name):
-        h = self.devices.get(name) or (next(iter(self.devices.values())) if len(self.devices) == 1 else None)
-        if h is None:
-            return {}
-        nv, out = self.nv, {}
-        calls = {
-            "load": lambda: nv.nvmlDeviceGetUtilizationRates(h).gpu,
-            "temp": lambda: nv.nvmlDeviceGetTemperature(h, nv.NVML_TEMPERATURE_GPU),
-            "clock": lambda: nv.nvmlDeviceGetClockInfo(h, nv.NVML_CLOCK_GRAPHICS),
-            "mem_clock": lambda: nv.nvmlDeviceGetClockInfo(h, nv.NVML_CLOCK_MEM),
-            "power": lambda: nv.nvmlDeviceGetPowerUsage(h) / 1000,
-            "fan_pct": lambda: nv.nvmlDeviceGetFanSpeed(h),
-        }
-        for key, fn in calls.items():
-            try:
-                out[key] = fn()
-            except nv.NVMLError:
-                pass
-        try:
-            mem = nv.nvmlDeviceGetMemoryInfo(h)
-            out["vram_used"], out["vram_total"] = mem.used, mem.total
-        except nv.NVMLError:
-            pass
-        return out
 
 
 # ======================= LibreHardwareMonitor (опционально) =======================
@@ -525,18 +488,12 @@ class PawnIOStatus:
 
 # ======================= Общий сборщик =======================
 
-class SensorHub(threading.Thread):
+class SensorHub(PollingSensorHub):
     def __init__(self, get_interval_ms):
-        super().__init__(daemon=True)
-        self.get_interval_ms = get_interval_ms
-        self.lock = threading.Lock()
-        self._stop = threading.Event()
-        self.snapshot = {}
-        self.notes = []
+        super().__init__(get_interval_ms)
         self.lhm = None
         self.pawnio = PawnIOStatus()
-        self._proc, self._pm = psutil.Process(), None
-        self.usage = {}
+        self._pm = None
         self._last = {}  # (блок, показатель) -> (значение, время)
 
         self.gpus = detect_gpus()
@@ -549,9 +506,16 @@ class SensorHub(threading.Thread):
 
         exe = next(iter(sorted(APP_DIR.glob("PresentMon*.exe")) + sorted(APP_DIR.glob("tools/PresentMon*.exe"))), None)
         self.frames = FrameCapture(exe) if exe else None
-        self.fps_status = "PresentMon не найден" if not exe else ""
         if self.frames:
             self.frames.start()
+
+    @property
+    def fps_status(self):
+        return self.frames.status if self.frames else "PresentMon не найден"
+
+    @property
+    def fps_diagnostic(self):
+        return f"PresentMon: {self.fps_status}"
 
     @staticmethod
     def _cpu_info():
@@ -576,12 +540,6 @@ class SensorHub(threading.Thread):
         except Exception as e:
             self.note(f"{label}: {e}")
             return None
-
-    def note(self, text):
-        """Ошибка для страницы «Диагностика» (без повторов, не больше 20)."""
-        if text not in self.notes:
-            self.notes.append(text)
-            del self.notes[:-20]
 
     def _pawnio_line(self):
         state, version = self.pawnio.get()
@@ -643,33 +601,32 @@ class SensorHub(threading.Thread):
                           "выполните в её папке PowerShell-команду «Get-ChildItem -Recurse | Unblock-File» "
                           "и запустите снова. Если не поможет — установите .NET Framework 4.8")
         self.lhm = lhm
-        psutil.cpu_percent(None)
         lh, lh_time = {"cpu": {}, "gpu": {}}, 0.0
-
-        while not self._stop.is_set():
+        for generation, resumed in self.polling_cycles():
             try:
+                if resumed:
+                    self._last.clear()
+                    lh_time = float("-inf")
+                    psutil.cpu_percent(None)
                 # температуры и мощность меняются медленно — LHM опрашиваем не чаще раза в LHM_PERIOD
                 if lhm and time.monotonic() - lh_time >= LHM_PERIOD:
                     lh, lh_time = lhm.read(), time.monotonic()
                 snap = self._hold(self._collect(pdhc, nvml, lh))
-                with self.lock:
-                    self.snapshot = snap
-                self.usage = self._measure_self()
+                self.publish(generation, snapshot=snap)
+                self.publish(generation, usage=self._measure_self())
             except Exception as e:  # один сбойный датчик не должен ронять монитор
                 self.note(f"Сбор данных: {e}")
-            self._stop.wait(self.get_interval_ms() / 1000)
 
     def _measure_self(self):
         """Сколько потребляет сам монитор и его PresentMon (CPU в % от всего процессора)."""
-        n = psutil.cpu_count() or 1
-        out = {"cpu": self._proc.cpu_percent(None) / n, "ram": self._proc.memory_info().rss}
+        out = super()._measure_self()
         proc = self.frames.proc if self.frames else None
         if proc and proc.poll() is None:
             try:
                 if self._pm is None or self._pm.pid != proc.pid:
                     self._pm = psutil.Process(proc.pid)
                     self._pm.cpu_percent(None)
-                out["pm_cpu"] = self._pm.cpu_percent(None) / n
+                out["pm_cpu"] = self._pm.cpu_percent(None) / self._cpu_count
                 out["pm_ram"] = self._pm.memory_info().rss
             except psutil.Error:
                 self._pm = None
@@ -717,8 +674,7 @@ class SensorHub(threading.Thread):
         return {"gpu": gpu, "cpu": cpu, "ram": ram}
 
     def get(self, cfg):
-        with self.lock:
-            snap = dict(self.snapshot)
+        snap = super().get(cfg)
         if self.frames:
             snap["fps"] = self.frames.stats(cfg["stats.seconds"], cfg["graph.seconds"])
         else:
@@ -726,6 +682,6 @@ class SensorHub(threading.Thread):
         return snap
 
     def stop(self):
-        self._stop.set()
+        super().stop()
         if self.frames:
             self.frames.stop()

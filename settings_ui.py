@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QChe
 import config
 import indication
 from metrics import METRICS
-from overlay import (PALETTES, OverlayModel, demo_snapshot, make_overlay_animator, overlay_effect,
+from overlay import (PALETTES, OverlayModel, SensorHistory, demo_snapshot, make_overlay_animator, overlay_effect,
                      palette_preview)
 from effects import EffectLayer
 from themes import THEME, THEMES, build_qss, set_theme
@@ -56,6 +56,8 @@ PAGES = [
             ("theme", "ui.theme", "Тема интерфейса"),
             ("toggle", "ui.effects", "Анимация праздничных тем в окне настроек"),
             ("group", "", "Оформление оверлея"),
+            ("combo", "look.style", "Стиль оверлея", config.OVERLAY_STYLES),
+            ("spin", "look.dial_size", "Размер спидометров", *config.DIAL_SIZE_RANGE, 5, " %"),
             ("toggle", "look.overlay_effects", "Анимация праздничных тем на фоне оверлея"),
             ("spin", "look.font_size", "Размер шрифта", 8, 24, 1, " px"),
             ("spin", "look.opacity", "Непрозрачность фона", 0, 100, 5, " %"),
@@ -104,7 +106,7 @@ PAGES = [
 BLOCKS = [(pid, title, icon) for caption, pages in PAGES if caption == "ПОКАЗАТЕЛИ"
           for pid, title, icon, _, _ in pages]
 
-LEVEL_COLORS = {"ok": "#3DDC6B", "warn": "#F5A524", "error": "#FF4D4F"}
+LEVEL_COLORS = {"ok": "#3DDC6B", "info": "#8793A5", "warn": "#F5A524", "error": "#FF4D4F"}
 
 class Toggle(QAbstractButton):
     def __init__(self):
@@ -465,11 +467,13 @@ class CollapsibleGroup(QWidget):
 
 class SettingsWindow(QWidget):
     applied = Signal(dict)
+    live_preview_changed = Signal(bool)
 
     def __init__(self, cfg, hub):
         super().__init__()
         self.hub = hub
         self.indicator = indication.Indicator()
+        self.history = SensorHistory()
         self._preview_demo = None
         self.saved, self.draft = dict(cfg), dict(cfg)
         self.setters, self.page_rows, self.sub_labels = {}, {}, {}
@@ -829,7 +833,7 @@ class SettingsWindow(QWidget):
         h.addStretch()
         self.demo = QCheckBox("демо-данные")
         self.demo.setChecked(True)
-        self.demo.toggled.connect(self._tick)
+        self.demo.toggled.connect(self._update_live_preview)
         h.addWidget(self.demo)
         h.addSpacing(14)
         self.status_lbl = QLabel(objectName="muted")
@@ -916,6 +920,8 @@ class SettingsWindow(QWidget):
                 row.setEnabled(self.draft["look.palette"] == "custom")
             elif k in ("ui.effects", "look.overlay_effects"):
                 row.setEnabled(seasonal)
+            elif k == "look.dial_size":
+                row.setEnabled(self.draft["look.style"] == config.GAME_OVERLAY_STYLE)
 
         for pid, rows in self.page_rows.items():
             for k, row in rows:
@@ -939,13 +945,15 @@ class SettingsWindow(QWidget):
         self.timer.start(500)
         self.effects.set_running(True)
         self.canvas.anim.set_running(True)
-        self._tick()
+        self._update_live_preview()
 
     def hideEvent(self, e):
         super().hideEvent(e)
+        self.history.clear()
         self.timer.stop()  # окно в трее — предпросмотр и анимацию не крутим
         self.effects.set_running(False)
         self.canvas.anim.set_running(False)
+        self.live_preview_changed.emit(False)
 
     def changeEvent(self, e):
         super().changeEvent(e)
@@ -953,22 +961,29 @@ class SettingsWindow(QWidget):
             on = not self.isMinimized() and self.isVisible()
             self.effects.set_running(on)
             self.canvas.anim.set_running(on)
+            self._update_live_preview()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self.effects.setGeometry(self.rect())
 
+    def _update_live_preview(self):
+        visible = self.isVisible() and not self.isMinimized()
+        self.live_preview_changed.emit(visible and not self.demo.isChecked())
+        if visible:
+            self._tick()
+
     def _tick(self):
-        if self.isMinimized():
+        if not self.isVisible() or self.isMinimized():
             return
-        live = self.hub.get(self.draft)
-        snap = demo_snapshot(time.time()) if self.demo.isChecked() else live
-        if self._preview_demo != self.demo.isChecked():
+        demo = self.demo.isChecked()
+        snap = demo_snapshot(time.time()) if demo else self.hub.get(self.draft)
+        if self._preview_demo != demo:
             self.indicator = indication.Indicator()
-            self._preview_demo = self.demo.isChecked()
-        self.canvas.set_model(OverlayModel(snap, self.draft, self.indicator))
-        status = (live.get("fps") or {}).get("status")
-        self.sub_labels["fps"].setText(f"PresentMon: {status}" if status else "")
+            self.history.clear()
+            self._preview_demo = demo
+        self.canvas.set_model(OverlayModel(snap, self.draft, self.indicator, history=self.history, demo=demo))
+        self.sub_labels["fps"].setText(self.hub.fps_diagnostic)
         self._refresh_diag()
 
     def _refresh_diag(self):
@@ -1004,7 +1019,7 @@ class SettingsWindow(QWidget):
             rl.addWidget(msg, 1)
             lay.insertWidget(i, row)
             self._diag_widgets.append((dot, msg))
-        problems = sum(level != "ok" for level, _ in diag)
+        problems = sum(level in ("warn", "error") for level, _ in diag)
         b, icon, title = self.nav["diag"]
         b.setText(f"{icon}   {title}" + (f"  ({problems})" if problems else ""))
         self.sub_labels["diag"].setText("всё в порядке" if not problems else f"проблем: {problems}")
