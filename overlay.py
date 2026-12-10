@@ -832,6 +832,7 @@ class OverlayWindow(QWidget):
                          | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.can_position = not QGuiApplication.platformName().startswith("wayland")
         self.model = None
         self.indicator = Indicator()
         self.history = SensorHistory()
@@ -857,18 +858,23 @@ class OverlayWindow(QWidget):
         if self.size().width() != w or self.size().height() != h:
             self.resize(w, h)
 
-        geo = screen.geometry()
-        pos, ox, oy = cfg["general.position"], cfg["general.offset_x"], cfg["general.offset_y"]
-        x = geo.left() + ox if "слева" in pos else geo.right() - w - ox
-        y = geo.top() + oy if "Вверху" in pos else geo.bottom() - h - oy
-        if self.x() != x or self.y() != y:
-            self.move(x, y)
+        if self.can_position and screen is not None:
+            geo = screen.geometry()
+            pos = cfg["general.position"]
+            dx, dy = max(0, geo.width() - w), max(0, geo.height() - h)
+            ox = min(dx, max(0, cfg["general.offset_x"]))
+            oy = min(dy, max(0, cfg["general.offset_y"]))
+            x = geo.left() + (ox if "слева" in pos else dx - ox)
+            y = geo.top() + (oy if "Вверху" in pos else dy - oy)
+            if self.x() != x or self.y() != y:
+                self.move(x, y)
 
         self.anim.resize(w, h)
         self.anim.set_kind(overlay_effect(cfg))
         if not self.isVisible():
             self.show()
-        self.raise_()  # игры в borderless иногда перекрывают topmost-окна
+        if self.can_position:
+            self.raise_()  # игры в borderless иногда перекрывают topmost-окна
         self.update()
 
     def showEvent(self, e):
