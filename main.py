@@ -16,7 +16,6 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 import config
 from overlay import OverlayWindow
-from sensors import SensorHub, is_admin
 from settings_ui import ACCENT, APP_NAME, SettingsWindow
 
 
@@ -39,7 +38,10 @@ def app_icon():
 def ensure_admin():
     """Без прав администратора не работают датчики LibreHardwareMonitor,
     поэтому перезапускаемся с запросом UAC. Если отказаться — работаем без них."""
-    if sys.platform != "win32" or is_admin() or "--no-admin" in sys.argv:
+    if sys.platform != "win32" or "--no-admin" in sys.argv:
+        return
+    from sensors import is_admin
+    if is_admin():
         return
     import ctypes
     args = sys.argv[1:] if getattr(sys, "frozen", False) else [os.path.abspath(sys.argv[0])] + sys.argv[1:]
@@ -73,7 +75,8 @@ def hide_console():
 
 def log(text):
     try:
-        with open(config.APP_DIR / "monitor.log", "a", encoding="utf-8") as f:
+        config.LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with config.LOG_PATH.open("a", encoding="utf-8") as f:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}\n")
     except OSError:
         pass
@@ -94,6 +97,13 @@ def already_running():
 
 
 def main():
+    if sys.platform == "win32":
+        from sensors import SensorHub
+    elif sys.platform.startswith("linux"):
+        from sensors_linux import SensorHub
+    else:
+        raise SystemExit(f"PCMonitor: платформа {sys.platform} не поддерживается")
+
     ensure_admin()
     hide_console()
     app = QApplication(sys.argv)
@@ -172,7 +182,7 @@ def main():
     def report():  # через 5 с после запуска: итог в monitor.log, проблемы — уведомлением
         diag = hub.diagnostics()
         log("Диагностика:\n" + "\n".join(f"  [{lvl}] {text}" for lvl, text in diag))
-        problems = [t for lvl, t in diag if lvl != "ok"]
+        problems = [t for lvl, t in diag if lvl in ("warn", "error")]
         if problems and tray:
             tray.showMessage("Есть проблемы с датчиками",
                              f"{problems[0]}\nПодробнее: Настройки → Диагностика",
@@ -194,7 +204,7 @@ def main():
     # Сигнал обрабатывается, когда срабатывает любой Python-таймер (оверлей тикает постоянно).
     signal.signal(signal.SIGINT, lambda *_: app.quit())
     app.aboutToQuit.connect(hub.stop)
-    if "--hidden" not in sys.argv:
+    if "--hidden" not in sys.argv or (sys.platform.startswith("linux") and tray is None):
         settings.show()
     sync_polling()
     hub.start()
