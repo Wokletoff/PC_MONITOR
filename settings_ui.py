@@ -57,7 +57,7 @@ PAGES = [
             ("toggle", "ui.effects", "Анимация праздничных тем в окне настроек"),
             ("group", "", "Оформление оверлея"),
             ("combo", "look.style", "Стиль оверлея", config.OVERLAY_STYLES),
-            ("spin", "look.dial_size", "Размер спидометров", *config.DIAL_SIZE_RANGE, 5, " %"),
+            ("spin", "look.dial_size", "Размер спидометра", *config.DIAL_SIZE_RANGE, 5, " %"),
             ("toggle", "look.overlay_effects", "Анимация праздничных тем на фоне оверлея"),
             ("spin", "look.font_size", "Размер шрифта", 8, 24, 1, " px"),
             ("spin", "look.opacity", "Непрозрачность фона", 0, 100, 5, " %"),
@@ -906,12 +906,21 @@ class SettingsWindow(QWidget):
 
     def _sync_enabled(self):
         """Если блок выключен, его показатели становятся неактивными."""
+        style = self.draft["look.style"]
         for rows in self.page_rows.values():
             master = next((k for k, _ in rows if k.endswith(".show")), None)
             if master:
                 for k, row in rows:
                     if k != master:
                         row.setEnabled(bool(self.draft[master]))
+        if style in (config.DIAGNOSTIC_OVERLAY_STYLE, config.SENSOR_WIDGET_STYLE):
+            for k, row in self.page_rows["fps"]:
+                if k in ("fps.window", "stats.avg", "stats.low01"):
+                    row.setEnabled(False)
+        if style == config.DIAGNOSTIC_OVERLAY_STYLE:
+            for k, row in self.page_rows["ram"]:
+                if k == "ram.speed":
+                    row.setEnabled(False)
         # ручные цвета GPU и CPU работают только в палитре «Свои цвета»,
         # переключатель анимации — только у сезонных тем
         seasonal = bool(THEMES.get(self.draft["ui.theme"], {}).get("effect"))

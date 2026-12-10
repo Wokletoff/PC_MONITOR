@@ -10,10 +10,30 @@ APP_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path
 CONFIG_PATH = APP_DIR / "config.json"
 
 POSITIONS = ["Вверху слева", "Вверху справа", "Внизу слева", "Внизу справа"]
-GAME_OVERLAY_STYLE = "Тесты в играх"
-COMPACT_OVERLAY_STYLE = "Карточки"
-VERTICAL_PANEL_STYLE = "Вертикальная панель"
-OVERLAY_STYLES = ["Классика", GAME_OVERLAY_STYLE, COMPACT_OVERLAY_STYLE, VERTICAL_PANEL_STYLE]
+CLASSIC_OVERLAY_STYLE = "Список"
+GAME_OVERLAY_STYLE = "Три дуги"
+COMPACT_OVERLAY_STYLE = "Плитки"
+VERTICAL_PANEL_STYLE = "Колонка"
+DIAGNOSTIC_OVERLAY_STYLE = "Время кадра"
+SENSOR_WIDGET_STYLE = "Мини-виджет"
+OVERLAY_STYLES = [CLASSIC_OVERLAY_STYLE, GAME_OVERLAY_STYLE, COMPACT_OVERLAY_STYLE, VERTICAL_PANEL_STYLE,
+                  DIAGNOSTIC_OVERLAY_STYLE, SENSOR_WIDGET_STYLE]
+_OLD_OVERLAY_STYLES = {
+    "Классика": CLASSIC_OVERLAY_STYLE,
+    "Классический список": CLASSIC_OVERLAY_STYLE,
+    "Тесты в играх": GAME_OVERLAY_STYLE,
+    "Спидометр": GAME_OVERLAY_STYLE,
+    "Карточки": COMPACT_OVERLAY_STYLE,
+    "Карточки датчиков": COMPACT_OVERLAY_STYLE,
+    "Компактная строка": COMPACT_OVERLAY_STYLE,
+    "Мини-шкалы": COMPACT_OVERLAY_STYLE,
+    "Мини-графики": COMPACT_OVERLAY_STYLE,
+    "Горизонтальная панель": VERTICAL_PANEL_STYLE,
+    "Вертикальная панель": VERTICAL_PANEL_STYLE,
+    "Диагностика": DIAGNOSTIC_OVERLAY_STYLE,
+    "Диагностика кадров": DIAGNOSTIC_OVERLAY_STYLE,
+    "Компактный виджет": SENSOR_WIDGET_STYLE,
+}
 DIAL_SIZE_RANGE = (60, 100)
 
 DEFAULTS = {
@@ -27,7 +47,7 @@ DEFAULTS = {
     "ui.theme": "graphite",        # тема окна настроек (themes.py)
     "ui.effects": True,            # анимация сезонных тем в окне настроек
     "look.overlay_effects": True,  # анимация сезонных тем на фоне оверлея
-    "look.style": OVERLAY_STYLES[0],
+    "look.style": CLASSIC_OVERLAY_STYLE,
     "look.dial_size": DIAL_SIZE_RANGE[1],
     "look.font_size": 12,
     "look.opacity": 80,
@@ -72,10 +92,7 @@ def sanitize(data):
         if k not in DEFAULTS or type(v) is not type(DEFAULTS[k]):
             continue
         if k == "look.style":
-            if v in ("Компактная строка", "Мини-шкалы", "Мини-графики"):
-                v = COMPACT_OVERLAY_STYLE
-            elif v == "Горизонтальная панель":
-                v = VERTICAL_PANEL_STYLE
+            v = _OLD_OVERLAY_STYLES.get(v, v)
             if v not in OVERLAY_STYLES:
                 continue
         if k == "look.dial_size":
