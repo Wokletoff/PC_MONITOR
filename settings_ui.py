@@ -468,6 +468,8 @@ class CollapsibleGroup(QWidget):
 class SettingsWindow(QWidget):
     applied = Signal(dict)
     live_preview_changed = Signal(bool)
+    launch_opengl = Signal()
+    test_opengl = Signal()
 
     def __init__(self, cfg, hub):
         super().__init__()
@@ -583,6 +585,9 @@ class SettingsWindow(QWidget):
         return f
 
     def _page(self, pid, title, caption, fields):
+        if pid == "fps" and sys.platform.startswith("linux"):
+            fields = [*fields, ("action", "launch_opengl", "Игра OpenGL", "Запустить"),
+                      ("action", "test_opengl", "Проверка FPS (glxgears)", "Запустить")]
         page = QWidget()
         v = QVBoxLayout(page)
         v.setContentsMargins(0, 0, 0, 0)
@@ -745,7 +750,9 @@ class SettingsWindow(QWidget):
             w = QPushButton(f[3], objectName="secondary")
             w.setCursor(Qt.PointingHandCursor)
             w.setStyleSheet("padding: 5px 14px; font-weight: 500;")
-            w.clicked.connect(self._identify_screens)
+            actions = {"identify": self._identify_screens, "launch_opengl": self.launch_opengl,
+                       "test_opengl": self.test_opengl}
+            w.clicked.connect(actions[f[1]])
         else:
             w = ColorButton()
             w.changed.connect(lambda v, k=key: self._set(k, v))

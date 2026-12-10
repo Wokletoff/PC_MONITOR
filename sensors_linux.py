@@ -1,12 +1,15 @@
 """Сбор показаний Linux через psutil, sysfs и NVML."""
+import errno
 import os
 import platform
 import re
+import threading
 import time
 from pathlib import Path
 
 import psutil
 
+from native_fps import NativeFrames
 from sensor_hub import PollingSensorHub
 from sensor_nvml import NvmlReader
 
@@ -87,7 +90,11 @@ class LinuxGpu:
         vendor = read_text(device / "vendor").lower()
         product = read_text(device / "device").lower()
         self.vendor = VENDORS.get(vendor, "GPU")
-        self.name = read_text(device / "product_name") or f"{self.vendor} ({vendor[2:]}:{product[2:]})"
+        self.vmware_svga = (vendor, product) == ("0x15ad", "0x0405")
+        if self.vmware_svga:
+            self.name = "VMware SVGA (15ad:0405) · виртуальный адаптер"
+        else:
+            self.name = read_text(device / "product_name") or f"{self.vendor} ({vendor[2:]}:{product[2:]})"
         self.vram_total = read_number(device / "mem_info_vram_total")
         self.load = first_file(device / "gpu_busy_percent")
         self.vram_used = first_file(device / "mem_info_vram_used")
@@ -136,10 +143,8 @@ def detect_gpu(sysfs):
 
 
 class SensorHub(PollingSensorHub):
-    fps_status = "источник кадров для Linux пока не подключён"
-    fps_diagnostic = f"FPS: {fps_status}"
-
-    def __init__(self, get_interval_ms, *, sysfs=Path("/sys"), procfs=Path("/proc")):
+    def __init__(self, get_interval_ms, *, get_frame_config=None, sysfs=Path("/sys"), procfs=Path("/proc"),
+                 qt_platform="", xcb_error=""):
         super().__init__(get_interval_ms)
         self.cpu_name = cpu_name(procfs)
         self.ram_total = psutil.virtual_memory().total
@@ -148,7 +153,87 @@ class SensorHub(PollingSensorHub):
         self.cpu_temps, self.cpu_powers = cpu_sensor_files(sysfs)
         self.session = os.environ.get("XDG_SESSION_TYPE") or (
             "wayland" if os.environ.get("WAYLAND_DISPLAY") else "x11" if os.environ.get("DISPLAY") else "")
+        self.qt_platform = qt_platform
+        self.wayland_notice = self._wayland_notice(xcb_error)
         self.nvml_status = None
+        self.get_frame_config = get_frame_config
+        self.frame_reader = None
+        self._frames_lock = threading.Lock()
+        self._frames_retry = 0
+        self._frames_error = ""
+        self._last_fps_source = None
+        self.fps_waiting = "ожидание кадров"
+
+    @property
+    def fps_diagnostic(self):
+        with self._polling:
+            status = self.snapshot.get("fps", {}).get("status", self.fps_waiting)
+        return f"FPS: {status}"
+
+    def _read_frames(self):
+        cfg = self.get_frame_config() if self.get_frame_config is not None else {}
+        with self._frames_lock:
+            with self._polling:
+                if self._stopping or not self._polling_active:
+                    return {}
+            if not (cfg.get("fps.show") or cfg.get("graph.show")):
+                self._close_frame_reader()
+                return {"status": "включите FPS или график времени кадра в настройках"}
+            now = time.monotonic()
+            if self.frame_reader is None and now >= self._frames_retry:
+                try:
+                    self.frame_reader = NativeFrames(
+                        x11=self.qt_platform == "xcb" and self.session in ("x11", "wayland")
+                    )
+                except OSError as error:
+                    self._frames_retry = now + 2
+                    self._frames_error = ("приёмник уже занят, проверьте другие экземпляры PCMonitor"
+                                          if error.errno == errno.EADDRINUSE else f"ошибка приёмника: {error}")
+                build = Path(__file__).resolve().parent / "build" / "pcmonitor-frames"
+                if not (build / "libpcmonitor_gl.so").is_file():
+                    self.fps_waiting = "соберите модуль кадров через bash setup_linux.sh --fps"
+                else:
+                    data_home = Path(os.environ.get("XDG_DATA_HOME", ""))
+                    if not data_home.is_absolute():
+                        data_home = Path.home() / ".local" / "share"
+                    implicit = data_home / "vulkan/implicit_layer.d/VkLayer_PCMONITOR_frame_capture.json"
+                    if implicit.is_file():
+                        self.fps_waiting = ("ожидание кадров Vulkan. Для OpenGL можно запустить игру "
+                                            "в разделе «Настройки → FPS»")
+                    else:
+                        self.fps_waiting = ("запустите игру в разделе «Настройки → FPS». Для автостарта "
+                                            "Vulkan установите PCMonitor с параметром --fps")
+            if self.frame_reader is None:
+                return {"status": self._frames_error}
+            fps = cfg.get("fps.show")
+            average, low1, low01 = (fps and cfg.get(f"stats.{name}") for name in ("avg", "low1", "low01"))
+            stats = cfg["stats.seconds"] if average or low1 or low01 else 0
+            graph = cfg["graph.seconds"] if cfg.get("graph.show") else 0
+            sample = self.frame_reader.read(stats, graph, self.fps_waiting, average=average, low1=low1, low01=low01)
+            if sample.get("source"):
+                with self._polling:
+                    self._last_fps_source = (sample["source"], sample["process"], time.time())
+            return sample
+
+    def _close_frame_reader(self):
+        if self.frame_reader is not None:
+            self.frame_reader.close()
+            self.frame_reader = None
+
+    def set_polling(self, active):
+        super().set_polling(active)
+        if not active:
+            with self._frames_lock:
+                self._close_frame_reader()
+
+    def _wayland_notice(self, xcb_error):
+        if not self.qt_platform.startswith("wayland"):
+            return ""
+        if xcb_error:
+            return (f"XWayland: Qt не загрузил xcb ({xcb_error}). "
+                    "На Ubuntu и Debian запустите bash setup_linux.sh и перезапустите PCMonitor")
+        return ("Wayland: расположение и порядок окон задаёт композитор. "
+                "Для привязки к углу и показа поверх окон используйте X11 или XWayland")
 
     def run(self):
         nvml, handle = None, None
@@ -182,7 +267,7 @@ class SensorHub(PollingSensorHub):
                         "name": self.gpu_name, "vram_total": self.gpu.vram_total, **self.gpu.fast_read(), **gpu_slow}
                     snap = {"gpu": gpu, "cpu": {"name": self.cpu_name, "load": psutil.cpu_percent(None), **cpu_slow},
                             "ram": {"used": vm.total - vm.available, "total": vm.total, "load": vm.percent},
-                            "fps": {"status": self.fps_status}}
+                            "fps": self._read_frames()}
                     self.publish(generation, snapshot=snap)
                     if now - self_time >= 2:
                         self.publish(generation, usage=self._measure_self())
@@ -190,6 +275,8 @@ class SensorHub(PollingSensorHub):
                 except (OSError, psutil.Error) as e:
                     self.note(f"Сбор данных Linux: {e}")
         finally:
+            with self._frames_lock:
+                self._close_frame_reader()
             if nvml is not None:
                 try:
                     nvml.nv.nvmlShutdown()
@@ -210,11 +297,21 @@ class SensorHub(PollingSensorHub):
     def diagnostics(self):
         with self._polling:
             snap, usage, notes = self.snapshot, self.usage, tuple(self.notes)
-        rows = [("ok", f"Linux · сеанс {self.session}") if self.session else ("ok", "Linux")]
+            last_fps_source = self._last_fps_source
+        environment = ["Linux"]
+        if self.session:
+            environment.append(f"сеанс {self.session}")
+        if self.qt_platform:
+            backend = "XWayland" if self.qt_platform == "xcb" and self.session == "wayland" else self.qt_platform
+            environment.append(f"окна: {backend}")
+        rows = [("ok", " · ".join(environment))]
+        if self.wayland_notice:
+            rows.append(("warn", self.wayland_notice))
         if snap:
             rows.append(("ok", f"CPU и ОЗУ: данные поступают · {self.cpu_name}"))
         else:
             rows.append(("ok", "CPU и ОЗУ: ожидание данных оверлея"))
+        virtual_gpu = self.gpu is not None and self.gpu.vmware_svga
         if self.gpu_name:
             rows.append(("ok", f"Видеокарта: {self.gpu_name}"))
             if snap:
@@ -222,8 +319,12 @@ class SensorHub(PollingSensorHub):
                 for keys, label in ((["load"], "Загрузка GPU"), (["temp"], "Температура GPU"),
                                     (["vram_used", "vram_total"], "Видеопамять")):
                     present = all(gpu.get(key) is not None for key in keys)
-                    rows.append(("ok" if present else "warn", f"{label}: " + (
-                        "данные поступают" if present else "драйвер не предоставил показания")))
+                    if present:
+                        rows.append(("ok", f"{label}: данные поступают"))
+                    elif virtual_gpu:
+                        rows.append(("info", f"{label}: виртуальный адаптер не предоставил показания"))
+                    else:
+                        rows.append(("warn", f"{label}: драйвер не предоставил показания"))
                 optional = (("clock", "частота"), ("mem_clock", "частота памяти"), ("power", "мощность"),
                             ("voltage", "напряжение"), ("hotspot", "hotspot"), ("mem_temp", "температура памяти"))
                 missing = [label for key, label in optional if gpu.get(key) is None]
@@ -238,6 +339,8 @@ class SensorHub(PollingSensorHub):
         cpu_temp = snap.get("cpu", {}).get("temp")
         if cpu_temp is not None:
             rows.append(("ok", "Температура CPU: данные поступают"))
+        elif not self.cpu_temps and virtual_gpu:
+            rows.append(("info", "Температура CPU: гостевая система не предоставила датчик"))
         elif not self.cpu_temps:
             rows.append(("warn", "Температура CPU: датчик ядра не найден; для проверки можно использовать lm-sensors"))
         elif snap:
@@ -246,7 +349,12 @@ class SensorHub(PollingSensorHub):
             rows.append(("ok", "Температура CPU: ожидание данных датчика"))
         if snap and snap["cpu"].get("power") is None:
             rows.append(("info", "Мощность CPU: драйвер не предоставил показания через hwmon"))
-        rows.append(("info", self.fps_diagnostic))
+        fps_active = snap.get("fps", {}).get("fps") is not None
+        rows.append(("ok" if fps_active else "info", self.fps_diagnostic))
+        if not fps_active and last_fps_source:
+            source, process, timestamp = last_fps_source
+            clock = time.strftime("%H:%M:%S", time.localtime(timestamp))
+            rows.append(("info", f"Последний источник FPS — {source} · {process} · {clock}"))
         if usage:
             rows.append(("ok", f"Нагрузка монитора: CPU {usage['cpu']:.1f} %, RAM {usage['ram'] / 2 ** 20:.0f} МБ"))
         rows.extend(("error", note) for note in notes)

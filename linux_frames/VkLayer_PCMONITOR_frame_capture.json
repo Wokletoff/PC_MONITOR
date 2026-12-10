@@ -1,0 +1,12 @@
+{
+  "file_format_version": "1.2.1",
+  "layer": {
+    "name": "VK_LAYER_PCMONITOR_frame_capture",
+    "type": "GLOBAL",
+    "library_path": "./libpcmonitor_vulkan.so",
+    "library_arch": "64",
+    "api_version": "1.3.0",
+    "implementation_version": "1",
+    "description": "PCMonitor frame timing"
+  }
+}

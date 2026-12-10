@@ -3,16 +3,18 @@
           python main.py --no-admin   (не запрашивать права администратора)
           python main.py --console    (после запроса прав оставить окно консоли)"""
 import os
+import shutil
 import signal
 import subprocess
 import threading
 import sys
 import time
 import traceback
+from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QLibraryInfo, QProcess, QProcessEnvironment, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QMessageBox, QSystemTrayIcon
 
 import config
 from overlay import OverlayWindow
@@ -96,11 +98,60 @@ def already_running():
     return ctypes.get_last_error() in (183, 5)  # уже существует / создан процессом с правами админа
 
 
+def prefer_xwayland():
+    """Для привязки оверлея к углам нужен доступ к координатам окна."""
+    wayland = os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland"
+    if wayland and os.environ.get("DISPLAY") and not os.environ.get("QT_QPA_PLATFORM"):
+        os.environ["QT_QPA_PLATFORM"] = "xcb;wayland"
+
+
+def xcb_load_error(qt_platform):
+    if not qt_platform.startswith("wayland") or not os.environ.get("DISPLAY"):
+        return ""
+    import ctypes
+    root = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath))
+    try:
+        ctypes.CDLL(str(root / "platforms" / "libqxcb.so"))
+    except OSError as e:
+        prefix = f"{root / 'platforms' / 'libqxcb.so'}: "
+        return str(e).removeprefix(prefix)
+    return ""
+
+
+def linux_capture_env(environment):
+    build = Path(__file__).resolve().parent / "build" / "pcmonitor-frames"
+    for name in ("libpcmonitor_gl.so", "libpcmonitor_vulkan.so", "VkLayer_PCMONITOR_frame_capture.json"):
+        if not (build / name).is_file():
+            raise FileNotFoundError("Сборщик кадров ещё не установлен. Запустите установку PCMonitor с параметром --fps.")
+    env = dict(environment)
+    library_path = str(build)
+    if (build / "i386" / "libpcmonitor_gl.so").is_file():
+        library_path += f":{build / 'i386'}"
+    for key, value in (("LD_LIBRARY_PATH", library_path), ("LD_PRELOAD", "libpcmonitor_gl.so"),
+                       ("VK_INSTANCE_LAYERS", "VK_LAYER_PCMONITOR_frame_capture"), ("VK_ADD_LAYER_PATH", str(build))):
+        env[key] = f"{value}:{env[key]}" if env.get(key) else value
+    if env.get("VK_LAYER_PATH"):
+        env["VK_LAYER_PATH"] = f"{build}:{env['VK_LAYER_PATH']}"
+    env["PCMONITOR_CAPTURE"] = "1"
+    return env
+
+
 def main():
+    linux = sys.platform.startswith("linux")
+    if linux and sys.argv[1:2] == ["--launch-game"]:
+        command = sys.argv[2:]
+        if not command:
+            raise SystemExit("После --launch-game укажите исполняемый файл игры.")
+        try:
+            os.execvpe(command[0], command, linux_capture_env(os.environ))
+        except OSError as error:
+            raise SystemExit(str(error)) from error
     if sys.platform == "win32":
         from sensors import SensorHub
-    elif sys.platform.startswith("linux"):
+    elif linux:
         from sensors_linux import SensorHub
+        game_environment = dict(os.environ)
+        prefer_xwayland()
     else:
         raise SystemExit(f"PCMonitor: платформа {sys.platform} не поддерживается")
 
@@ -108,20 +159,58 @@ def main():
     hide_console()
     app = QApplication(sys.argv)
     if already_running():
-        from PySide6.QtWidgets import QMessageBox
         QMessageBox.information(None, " ".join(APP_NAME),
                                 "Программа уже запущена — её иконка в трее рядом с часами.")
         sys.exit(0)
     app.setWindowIcon(app_icon())
     state = {"cfg": config.load(), "visible": True}
 
-    hub = SensorHub(lambda: state["cfg"]["general.interval"])
+    sensor_options = {}
+    if linux:
+        qt_platform = app.platformName()
+        sensor_options = {"qt_platform": qt_platform, "xcb_error": xcb_load_error(qt_platform),
+                          "get_frame_config": lambda: state["cfg"]}
+    hub = SensorHub(lambda: state["cfg"]["general.interval"], **sensor_options)
     overlay = OverlayWindow()
     settings = SettingsWindow(state["cfg"], hub)
     live_preview = False
 
     def overlay_enabled():
         return state["visible"] and state["cfg"]["general.enabled"]
+
+    if linux:
+        def launch_game(test=False):
+            try:
+                env = linux_capture_env(game_environment)
+                if test and not (overlay_enabled() and (state["cfg"]["fps.show"] or state["cfg"]["graph.show"])):
+                    raise ValueError("Включите оверлей и FPS или график времени кадра, затем нажмите «Применить».")
+                if test:
+                    program = shutil.which("glxgears", path=env.get("PATH"))
+                    if program is None:
+                        raise FileNotFoundError("Для проверки нужен glxgears из пакета mesa-utils.")
+                else:
+                    program, _ = QFileDialog.getOpenFileName(settings, "Выберите исполняемый файл игры")
+                    if not program:
+                        return
+                process_env = QProcessEnvironment()
+                for name, value in env.items():
+                    process_env.insert(name, value)
+                process = QProcess()
+                process.setProgram(program)
+                process.setWorkingDirectory(str(Path(program).parent))
+                process.setProcessEnvironment(process_env)
+                process.setStandardInputFile(QProcess.nullDevice())
+                process.setStandardOutputFile(QProcess.nullDevice())
+                process.setStandardErrorFile(QProcess.nullDevice())
+                result = process.startDetached()
+                started = result[0] if isinstance(result, tuple) else result
+                if not started:
+                    raise OSError(process.errorString())
+            except (OSError, ValueError) as error:
+                QMessageBox.warning(settings, "Запуск с FPS", str(error))
+
+        settings.launch_opengl.connect(launch_game)
+        settings.test_opengl.connect(lambda: launch_game(test=True))
 
     def sync_polling():
         hub.set_polling(overlay_enabled() or live_preview)
@@ -204,7 +293,7 @@ def main():
     # Сигнал обрабатывается, когда срабатывает любой Python-таймер (оверлей тикает постоянно).
     signal.signal(signal.SIGINT, lambda *_: app.quit())
     app.aboutToQuit.connect(hub.stop)
-    if "--hidden" not in sys.argv or (sys.platform.startswith("linux") and tray is None):
+    if "--hidden" not in sys.argv or (linux and tray is None):
         settings.show()
     sync_polling()
     hub.start()
