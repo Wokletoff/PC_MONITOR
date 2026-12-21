@@ -1,6 +1,8 @@
 """Список показателей. Отсюда строятся и настройки, и оверлей:
 чтобы добавить новый показатель, достаточно одной строки здесь + значения в sensors.py."""
 
+from indication import finite, ratio
+
 GIB = 2 ** 30
 
 
@@ -54,3 +56,29 @@ METRICS = {
 }
 
 SECTION_TITLES = {"gpu": "Видеокарта", "cpu": "Процессор", "ram": "ОЗУ"}
+
+# Верхние деления шкал отображения и ориентиры для масштаба мини-графиков.
+DIAL_LIMITS = {
+    "gpu": {"load": 100, "temp": 150, "hotspot": 150, "mem_temp": 150, "clock": 4000,
+            "voltage": 2, "power": 600, "fan_rpm": 6000, "fan_pct": 100, "mem_clock": 32000,
+            "vram": 100},
+    "cpu": {"load": 100, "temp": 150, "clock": 7000, "power": 350},
+    "ram": {"used": 100, "load": 100, "speed": 10000},
+}
+
+
+def metric_reading(section, key, data):
+    if key == "vram":
+        value = ratio(data.get("vram_used"), data.get("vram_total"))
+    elif section == "ram" and key == "used":
+        value = ratio(data.get("used"), data.get("total"))
+    else:
+        value = data.get(key)
+    return value if finite(value) else None
+
+
+def dial_reading(section, key, data):
+    value = metric_reading(section, key, data)
+    limit = DIAL_LIMITS[section][key]
+    fraction = max(0, min(1, value / limit)) if value is not None else None
+    return fraction, limit

@@ -38,7 +38,7 @@ THEMES = {
         "preview": ("#04140A", "#0A1F0F", "#06100A"), "glow": (57, 255, 106),
     },
     "sakura": {
-        "name": "Сакура", "dark": True,
+        "name": "Сакура", "dark": True, "effect": "blossoms",
         "bg": "#1A1218", "panel": "#1F151D", "content": "#1D141B", "border": "#3A2834", "row": "#31212C",
         "text": "#F3E6EE", "strong": "#FFFFFF", "muted": "#A88A9C", "caption": "#94788A", "disabled": "#5E4656",
         "hover": "#261A23", "checked": "#2E1F2A", "input": "#22171F", "input_border": "#4A3343",
@@ -54,6 +54,24 @@ THEMES = {
         "button": "#FFFFFF", "accent": "#C2410C", "accent_hover": "#D9541C", "on_accent": "#FFFFFF",
         "track_off": "#D3C7B5", "knob_off": "#FFFFFF", "handle": "#B0A18D",
         "preview": ("#5B4A3A", "#3E3229", "#2A2420"), "glow": (255, 190, 120),
+    },
+    "calamondin": {
+        "name": "Каламондин", "dark": True,
+        "bg": "#102D32", "panel": "#10383C", "content": "#154247", "border": "#326065", "row": "#245257",
+        "text": "#E0F4EF", "strong": "#F6FFF8", "muted": "#A8CCC6", "caption": "#A1C5BE", "disabled": "#555555",
+        "hover": "#205154", "checked": "#285F5B", "input": "#123438", "input_border": "#43706C",
+        "button": "#10373A", "accent": "#CEFA45", "accent_hover": "#DDFF76", "on_accent": "#203407",
+        "track_off": "#396462", "knob_off": "#C4DFD7", "handle": "#81ADA4",
+        "preview": ("#124A4A", "#1B5851", "#253D33"), "glow": (173, 240, 94),
+    },
+    "sage": {
+        "name": "Сумеречный шалфей", "dark": True, "effect": "leaves",
+        "bg": "#303932", "panel": "#354038", "content": "#3C473F", "border": "#505D53", "row": "#48554B",
+        "text": "#E0E7DF", "strong": "#F3F6F0", "muted": "#B4C2B5", "caption": "#B0BFB0", "disabled": "#889689",
+        "hover": "#46564A", "checked": "#495E4E", "input": "#303B33", "input_border": "#637365",
+        "button": "#303A33", "accent": "#AAC7A8", "accent_hover": "#BBD8B7", "on_accent": "#243528",
+        "track_off": "#56655A", "knob_off": "#BECABE", "handle": "#91A493",
+        "preview": ("#1E3029", "#2A322C", "#34332D"), "glow": (154, 190, 148),
     },
     # ---- сезонные: с анимацией поверх окна (effect) ----
     "halloween": {
@@ -103,6 +121,9 @@ QLabel {{ color: {t['text']}; background: transparent; }}
 #sidebar {{ background: {t['panel']}; border-right: 1px solid {t['border']}; }}
 #caption {{ color: {t['caption']}; font-size: 11px; font-weight: 600; padding: 16px 16px 8px 16px; }}
 #hline {{ background: {t['border']}; border: none; min-height: 1px; max-height: 1px; }}
+QLabel#screenSketch {{ background: {t['input']}; border: 1px solid {t['input_border']}; border-radius: 3px; color: {t['accent']}; }}
+QTabBar::tab {{ background: {t['input']}; color: {t['text']}; padding: 7px 5px; }}
+QTabBar::tab:selected {{ background: {t['checked']}; color: {t['strong']}; border-bottom: 2px solid {t['accent']}; }}
 QPushButton#nav {{ text-align: left; padding: 9px 16px; border: none; background: transparent; color: {t['text']}; }}
 QPushButton#nav:hover {{ background: {t['hover']}; }}
 QPushButton#nav:checked {{ background: {t['checked']}; color: {t['strong']}; }}
@@ -150,5 +171,8 @@ QPushButton#primary:disabled {{ background: {t['input']}; color: {t['disabled']}
 QPushButton#secondary {{ background: {t['button']}; color: {t['text']}; border: 1px solid {t['input_border']};
     border-radius: 6px; padding: 9px 28px; font-weight: 600; }}
 QPushButton#secondary:hover {{ border-color: {t['accent']}; }}
+QPushButton#secondary[stylePicker="true"] {{ background: {t['input']}; }}
+QMenu#styleMenu {{ background: {t['content']}; border: 1px solid {t['input_border']}; }}
+QFrame#styleChoices {{ background: {t['content']}; border: none; }}
 QToolTip {{ background: {t['input']}; color: {t['text']}; border: 1px solid {t['input_border']}; padding: 4px; }}
 """

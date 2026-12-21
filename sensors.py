@@ -529,8 +529,10 @@ class SensorHub(threading.Thread):
     def __init__(self, get_interval_ms):
         super().__init__(daemon=True)
         self.get_interval_ms = get_interval_ms
-        self.lock = threading.Lock()
-        self._stop = threading.Event()
+        self._polling = threading.Condition()
+        self._polling_active = False
+        self._polling_generation = 0
+        self._stopping = False
         self.snapshot = {}
         self.notes = []
         self.lhm = None
@@ -549,9 +551,23 @@ class SensorHub(threading.Thread):
 
         exe = next(iter(sorted(APP_DIR.glob("PresentMon*.exe")) + sorted(APP_DIR.glob("tools/PresentMon*.exe"))), None)
         self.frames = FrameCapture(exe) if exe else None
-        self.fps_status = "PresentMon не найден" if not exe else ""
         if self.frames:
             self.frames.start()
+
+    @property
+    def fps_status(self):
+        return self.frames.status if self.frames else "PresentMon не найден"
+
+    def set_polling(self, active):
+        with self._polling:
+            if active == self._polling_active:
+                return
+            self._polling_active = active
+            self._polling_generation += 1
+            if not active:
+                self.snapshot = {}
+                self.usage = {}
+            self._polling.notify()
 
     @staticmethod
     def _cpu_info():
@@ -643,21 +659,37 @@ class SensorHub(threading.Thread):
                           "выполните в её папке PowerShell-команду «Get-ChildItem -Recurse | Unblock-File» "
                           "и запустите снова. Если не поможет — установите .NET Framework 4.8")
         self.lhm = lhm
-        psutil.cpu_percent(None)
         lh, lh_time = {"cpu": {}, "gpu": {}}, 0.0
+        previous_generation = None
 
-        while not self._stop.is_set():
+        while True:
+            with self._polling:
+                self._polling.wait_for(lambda: self._stopping or self._polling_active)
+                if self._stopping:
+                    return
+                generation = self._polling_generation
             try:
+                if generation != previous_generation:
+                    self._last.clear()
+                    lh_time = float("-inf")
+                    psutil.cpu_percent(None)
+                    previous_generation = generation
                 # температуры и мощность меняются медленно — LHM опрашиваем не чаще раза в LHM_PERIOD
                 if lhm and time.monotonic() - lh_time >= LHM_PERIOD:
                     lh, lh_time = lhm.read(), time.monotonic()
                 snap = self._hold(self._collect(pdhc, nvml, lh))
-                with self.lock:
-                    self.snapshot = snap
-                self.usage = self._measure_self()
+                with self._polling:
+                    if self._polling_generation == generation:
+                        self.snapshot = snap
+                usage = self._measure_self()
+                with self._polling:
+                    if self._polling_generation == generation:
+                        self.usage = usage
             except Exception as e:  # один сбойный датчик не должен ронять монитор
                 self.note(f"Сбор данных: {e}")
-            self._stop.wait(self.get_interval_ms() / 1000)
+            with self._polling:
+                self._polling.wait_for(lambda: self._stopping or self._polling_generation != generation,
+                                       self.get_interval_ms() / 1000)
 
     def _measure_self(self):
         """Сколько потребляет сам монитор и его PresentMon (CPU в % от всего процессора)."""
@@ -717,7 +749,7 @@ class SensorHub(threading.Thread):
         return {"gpu": gpu, "cpu": cpu, "ram": ram}
 
     def get(self, cfg):
-        with self.lock:
+        with self._polling:
             snap = dict(self.snapshot)
         if self.frames:
             snap["fps"] = self.frames.stats(cfg["stats.seconds"], cfg["graph.seconds"])
@@ -726,6 +758,8 @@ class SensorHub(threading.Thread):
         return snap
 
     def stop(self):
-        self._stop.set()
+        with self._polling:
+            self._stopping = True
+            self._polling.notify()
         if self.frames:
             self.frames.stop()

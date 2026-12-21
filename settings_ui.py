@@ -2,20 +2,54 @@ import json
 import sys
 import time
 
-from PySide6.QtCore import Property, QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import Property, QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QColor, QFont, QGuiApplication, QIcon, QPen, QKeySequence, QLinearGradient, QPainter, QPixmap,
                            QRadialGradient, QShortcut)
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox,
-                               QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
-                               QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
+                               QFileDialog, QFrame, QGridLayout, QHBoxLayout, QMenu, QWidgetAction, QLabel, QPushButton, QScrollArea,
+                               QSizePolicy, QSpinBox, QTabBar, QStackedWidget, QVBoxLayout, QWidget)
 
 import config
 import indication
 from metrics import METRICS
-from overlay import (PALETTES, OverlayModel, demo_snapshot, make_overlay_animator, overlay_effect,
-                     palette_preview)
-from effects import EffectLayer
+from overlay import (PALETTES, OverlayModel, SensorHistory, demo_snapshot, make_overlay_animator, overlay_effect,
+                     overlay_background, palette_preview)
+from effects import EffectLayer, FALLING_SHAPES
 from themes import THEME, THEMES, build_qss, set_theme
+
+# Контурные пиктограммы в координатах 20 × 20.
+NAV_PATHS = {
+    "general": "M2 3h16v12H2z M7 18h6 M10 15v3 M4.5 5.5h5v3h-5z",
+    "fps": "M3 15a8 8 0 1 1 14 0 M10 12l4-5 M4 10h2 M10 4v2",
+    "gpu": "M2 4v12 M2 6h16v8H2 M5 14v2h7v-2 M15 8v4 M11.5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0z",
+    "cpu": "M4 4h12v12H4z M7 7h6v6H7z M7 2v2m6-2v2 M7 16v2m6-2v2 M2 7h2m-2 6h2 M16 7h2m-2 6h2",
+    "ram": "M2 6h16v7H2z M5 8.5v2m3-2v2m4-2v2m3-2v2 M4 13v2m3-2v2m4-2v2m3-2v2m3-2v2",
+    "graph": "M2 3v14h16 M4 12l3-4 3 3 3-7 4 4",
+    "diag": "M2 3h16v14H2z M4 10h3l2-4 2 8 2-4h3",
+}
+
+
+def _nav_icon(pid, theme, draggable):
+    left = 11 if draggable else 0
+    width = 20 + left
+    icon = QIcon()
+    for state, color in ((QIcon.Off, theme["text"]), (QIcon.On, theme["accent"])):
+        dots = "".join(f'<circle cx="{x}" cy="{y}" r="0.9"/>' for x in (2, 5)
+                       for y in (6, 10, 14)) if draggable else ""
+        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} 20">'
+               f'<g fill="{theme["handle"]}">{dots}</g>'
+               f'<path transform="translate({left} 0)" d="{NAV_PATHS[pid]}" fill="none" '
+               f'stroke="{color}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/></svg>')
+        pixmap = QPixmap(width * 3, 60)
+        pixmap.fill(Qt.transparent)
+        painter = QPainter(pixmap)
+        QSvgRenderer(svg.encode()).render(painter)
+        painter.end()
+        pixmap.setDevicePixelRatio(3)
+        icon.addPixmap(pixmap, QIcon.Normal, state)
+    return icon
+
 
 APP_NAME = ("PC", "Мониторинг")  # поменяйте на своё название
 VERSION = "1.1.0"
@@ -40,40 +74,40 @@ INDICATION_RULES = {rule[0]: rule for rule in indication.RULES}
 
 # (группа, [(id, название, значок, подзаголовок списка, поля)])
 PAGES = [
-    ("ОВЕРЛЕЙ", [
-        ("general", "Общие", "⚙", "ПАРАМЕТРЫ", [
+    ("НАСТРОЙКИ", [
+        ("general", "Оверлей", "⚙", "", [
             ("toggle", "general.enabled", "Показывать оверлей"),
+            ("styles", "look.style", "Стиль оверлея", config.OVERLAY_STYLES),
+            ("combo", "look.background", "Фон оверлея", config.OVERLAY_BACKGROUNDS),
+            ("tab", "", "Экран"),
             ("screen", "general.screen", "Экран"),
             ("action", "identify", "Номера экранов", "Показать"),
             ("combo", "general.position", "Положение на экране", config.POSITIONS),
             ("spin", "general.offset_x", "Отступ по горизонтали", 0, 3000, 1, " px"),
             ("spin", "general.offset_y", "Отступ по вертикали", 0, 3000, 1, " px"),
             ("spin", "general.interval", "Интервал обновления", 100, 2000, 50, " мс"),
-            ("blocks", "layout.blocks", "Порядок блоков в оверлее"),
-        ]),
-        ("look", "Внешний вид", "◐", "", [
-            ("group", "", "Тема интерфейса"),
-            ("theme", "ui.theme", "Тема интерфейса"),
-            ("toggle", "ui.effects", "Анимация праздничных тем в окне настроек"),
-            ("group", "", "Оформление оверлея"),
-            ("toggle", "look.overlay_effects", "Анимация праздничных тем на фоне оверлея"),
-            ("spin", "look.font_size", "Размер шрифта", 8, 24, 1, " px"),
-            ("spin", "look.opacity", "Непрозрачность фона", 0, 100, 5, " %"),
+            ("tab", "", "Размеры"),
             ("spin", "look.width", "Минимальная ширина", 120, 600, 10, " px"),
+            ("spin", "look.font_size", "Размер шрифта", 8, 24, 1, " px"),
             ("spin", "look.radius", "Скругление углов", 0, 24, 1, " px"),
-            ("group", "", "Палитра ГП и ЦП"),
+            ("spin", "look.opacity", "Непрозрачность фона", 0, 100, 5, " %"),
+            ("spin", "look.dial_size", "Размер спидометра", *config.DIAL_SIZE_RANGE, 5, " %"),
+            ("tab", "", "Цвета"),
             ("palette", "look.palette", "Палитра видеокарты и процессора"),
             ("color", "look.color_gpu", "Свой цвет видеокарты"),
             ("color", "look.color_cpu", "Свой цвет процессора"),
-            ("group", "", "Цвета остальных блоков"),
             ("color", "look.color_fps", "Цвет FPS"),
             ("color", "look.color_ram", "Цвет блока «ОЗУ»"),
             ("color", "look.color_graph", "Цвет графика"),
-            ("group", "", "Цветовая индикация — общие"),
+            ("tab", "", "Пороги"),
             ("toggle", "ind.enabled", "Включить цветовую индикацию"),
             ("color", "ind.warning_color", "Предупреждение"),
             ("color", "ind.critical_color", "Критическое значение"),
             ("spin", "ind.hysteresis", "Гистерезис (°C / п. п.)", 0, 10, 1, ""),
+            ("tab", "", "Тема"),
+            ("theme", "ui.theme", "Тема интерфейса"),
+            ("toggle", "ui.effects", "Анимация темы в окне настроек"),
+            ("toggle", "look.overlay_effects", "Анимация темы на фоне оверлея"),
         ]),
     ]),
     ("ПОКАЗАТЕЛИ", [
@@ -261,7 +295,16 @@ class ThemeCard(QAbstractButton):
         p.setBrush(QColor(t["accent"]))  # кнопка «Применить»
         p.drawRoundedRect(QRectF(r.right() - 38, r.bottom() - 15, 30, 8), 3, 3)
         effect = t.get("effect")
-        if effect:  # намёк на анимацию: снежинки или искры
+        if effect in FALLING_SHAPES:
+            p.setBrush(QColor(t["accent"]))
+            for x, y in ((48, 12), (76, 26), (101, 16)):
+                p.save()
+                p.translate(r.left() + x, r.top() + y)
+                p.rotate(x - 65)
+                p.scale(4, 4)
+                p.drawPath(FALLING_SHAPES[effect])
+                p.restore()
+        elif effect:  # намёк на анимацию: снежинки или искры
             dots = ((44, 40), (58, 47), (72, 37), (86, 49), (66, 9), (98, 44))
             p.setBrush(QColor(255, 255, 255, 200) if effect == "snow" else QColor("#FF9F1C"))
             for i, (x, y) in enumerate(dots):
@@ -271,7 +314,12 @@ class ThemeCard(QAbstractButton):
         f.setBold(on)
         p.setFont(f)
         p.setPen(QColor(THEME["strong"] if on else THEME["muted"]))
-        p.drawText(QRectF(0, 60, self.width(), 20), Qt.AlignCenter, t["name"])
+        label = QRectF(0, 59, self.width(), 21)
+        if p.fontMetrics().horizontalAdvance(t["name"]) > label.width():
+            f.setPixelSize(max(8, int(p.fontMetrics().height() * 0.74 * label.width()
+                                      / p.fontMetrics().horizontalAdvance(t["name"]))))
+            p.setFont(f)
+        p.drawText(label, Qt.AlignCenter, t["name"])
 
 
 class PaletteCard(QAbstractButton):
@@ -465,16 +513,17 @@ class CollapsibleGroup(QWidget):
 
 class SettingsWindow(QWidget):
     applied = Signal(dict)
+    live_preview_changed = Signal(bool)
 
     def __init__(self, cfg, hub):
         super().__init__()
         self.hub = hub
         self.indicator = indication.Indicator()
+        self.history = SensorHistory()
         self._preview_demo = None
         self.saved, self.draft = dict(cfg), dict(cfg)
         self.setters, self.page_rows, self.sub_labels = {}, {}, {}
         self.nav, self.page_lists, self._diag = {}, {}, None
-        self.block_lists = []  # все списки порядка блоков (меню и «Общие») — держим их синхронными
         self.hide_on_close = True
 
         self.setObjectName("root")
@@ -495,8 +544,8 @@ class SettingsWindow(QWidget):
         content.setMinimumWidth(440)
         QVBoxLayout(content).setContentsMargins(0, 0, 0, 0)
         content.layout().addWidget(self.stack)
-        body.addWidget(content, 1)
-        body.addWidget(self._preview(), 1)
+        body.addWidget(content, 3)
+        body.addWidget(self._preview(), 2)
         root.addLayout(body, 1)
         root.addWidget(self._footer())
 
@@ -532,7 +581,7 @@ class SettingsWindow(QWidget):
 
     def _sidebar(self):
         f = QFrame(objectName="sidebar")
-        f.setFixedWidth(236)
+        f.setFixedWidth(200)
         v = QVBoxLayout(f)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
@@ -547,7 +596,8 @@ class SettingsWindow(QWidget):
             blocks = SortableList() if caption == "ПОКАЗАТЕЛИ" else None
             for pid, title, icon, list_caption, fields in pages:
                 idx = self.stack.addWidget(self._page(pid, title, list_caption, fields))
-                b = QPushButton(f"{icon}   {title}", objectName="nav")
+                b = QPushButton("Время кадра" if pid == "graph" else title, objectName="nav")
+                b.setIconSize(QSize(31 if blocks else 20, 20))
                 b.setCheckable(True)
                 b.setCursor(Qt.PointingHandCursor)
                 b.clicked.connect(lambda _=False, i=idx, t=title: (self.stack.setCurrentIndex(i),
@@ -558,13 +608,12 @@ class SettingsWindow(QWidget):
                     blocks.add(pid, b, b)
                 else:
                     v.addWidget(b)
-                self.nav[pid] = (b, icon, title)
+                self.nav[pid] = (b, bool(blocks), title)
                 self.first_nav = self.first_nav or b
             if blocks:
                 v.addWidget(blocks)
-                blocks.reordered.connect(lambda keys, src=blocks: self._set_blocks(keys, src))
-                self.block_lists.append(blocks)
-                self.setters["layout.blocks"] = lambda order: [l.set_order(order) for l in self.block_lists]
+                blocks.reordered.connect(lambda keys: self._set("layout.blocks", keys))
+                self.setters["layout.blocks"] = blocks.set_order
         v.addStretch()
         bottom = QFrame(objectName="sidebottom")
         bh = QHBoxLayout(bottom)
@@ -611,6 +660,8 @@ class SettingsWindow(QWidget):
         iv.setSpacing(0)
         rows = []
         sortable = SortableList() if pid in METRICS else None  # показатели GPU/CPU/ОЗУ
+        tabs = None
+        panels = []
         target = iv
         for i, f in enumerate(fields):
             if f[0] == "group":
@@ -618,30 +669,71 @@ class SettingsWindow(QWidget):
                 iv.addWidget(section)
                 target = section.body
                 continue
-            if f[0] == "blocks":  # заголовок + список блоков, которые можно перетаскивать
-                head = QFrame(objectName="row")
-                head.setFixedHeight(46)
-                hl = QHBoxLayout(head)
-                hl.setContentsMargins(24, 0, 24, 0)
-                hl.addWidget(QLabel(f[2]))
-                hl.addStretch()
-                hl.addWidget(QLabel("перетаскивайте", objectName="muted"))
-                iv.addWidget(head)
-                iv.addWidget(self._blocks_list())
-                rows.append((f[1], head))
+            if f[0] == "tab":
+                if tabs is None:
+                    tabs = QTabBar()
+                    tabs.setExpanding(True)
+                    tabs.setUsesScrollButtons(False)
+                    tabs.setElideMode(Qt.ElideRight)
+                    tabs.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+                    iv.addWidget(tabs)
+                    def show_section(index):
+                        for n, section_panel in enumerate(panels):
+                            section_panel.setVisible(n == index)
+
+                    tabs.currentChanged.connect(show_section)
+                panel = QWidget()
+                panels.append(panel)
+                target = QVBoxLayout(panel)
+                target.setContentsMargins(0, 0, 0, 0)
+                target.setSpacing(0)
+                iv.addWidget(panel)
+                tabs.addTab(f[2])
+                panel.setVisible(tabs.currentIndex() == len(panels) - 1)
+                continue
+            if f[1] == "general.screen":
+                preview = QHBoxLayout()
+                preview.setContentsMargins(24, 8, 24, 8)
+                preview.setSpacing(12)
+                self.position_preview = QLabel(objectName="screenSketch")
+                self.position_preview.setFixedSize(72, 40)
+                self.position_preview.setText(" ▰ ")
+                self.screen_description = QLabel(objectName="muted")
+                self.screen_description.setWordWrap(True)
+                preview.addWidget(self.position_preview)
+                preview.addWidget(self.screen_description, 1)
+                target.addLayout(preview)
+            if f[1] == "general.offset_x":
+                offsets = QFrame(objectName="row")
+                layout = QHBoxLayout(offsets)
+                layout.setContentsMargins(24, 0, 24, 0)
+                offsets.setFixedHeight(46)
+                layout.addWidget(QLabel("Отступ"))
+                layout.addStretch()
+                target.addWidget(offsets)
+            if f[1] in ("general.offset_x", "general.offset_y"):
+                axis = QLabel(f[1][-1].upper())
+                control = self._control(f)
+                control.setStyleSheet("min-width: 64px;")
+                axis.setBuddy(control)
+                control.setAccessibleName(f[2])
+                layout.addWidget(axis)
+                layout.addWidget(control)
                 continue
             if f[0] in ("theme", "palette"):  # высокая строка: подпись сверху, карточки тем под ней
                 row = QFrame(objectName="row")
                 rl = QVBoxLayout(row)
-                rl.setContentsMargins(24, 14, 24, 16)
+                rl.setContentsMargins(10, 14, 10, 16)
                 rl.setSpacing(12)
-                rl.addWidget(QLabel(f[2]))
+                label = QLabel(f[2])
+                label.setWordWrap(True)
+                rl.addWidget(label)
                 rl.addWidget(self._control(f), 0, Qt.AlignLeft)
                 target.addWidget(row)
                 rows.append((f[1], row))
                 continue
             row = QFrame(objectName="row")
-            row.setFixedHeight(46)
+            row.setMinimumHeight(46)
             rl = QHBoxLayout(row)
             rl.setContentsMargins(14 if sortable else 24, 0, 24, 0)
             rl.setSpacing(10)
@@ -650,9 +742,14 @@ class SettingsWindow(QWidget):
                 handle = DragHandle() if i else QWidget()  # у «Показывать блок» ручки нет
                 handle.setFixedSize(14, 20)
                 rl.addWidget(handle)
-            rl.addWidget(QLabel(f[2]))
-            rl.addStretch()
-            rl.addWidget(self._control(f))
+            label = QLabel(f[2])
+            label.setWordWrap(True)
+            is_screen = f[0] == "screen"
+            rl.addWidget(label, 0 if is_screen else 1)
+            control = self._control(f)
+            if f[1] in ("look.style", "look.background", "general.position"):
+                control.setStyleSheet("min-width: 174px; max-width: 174px; padding: 5px 8px;")
+            rl.addWidget(control, 1 if is_screen else 0)
             if sortable and i:
                 rule = INDICATION_RULES.get(f[1])
                 item = row
@@ -669,11 +766,12 @@ class SettingsWindow(QWidget):
                     item_layout.addWidget(section)
                     for field in _indication_fields(rule):
                         setting = QFrame(objectName="row")
-                        setting.setFixedHeight(46)
+                        setting.setMinimumHeight(46)
                         sl = QHBoxLayout(setting)
                         sl.setContentsMargins(42, 0, 24, 0)
-                        sl.addWidget(QLabel(field[2]))
-                        sl.addStretch()
+                        field_label = QLabel(field[2])
+                        field_label.setWordWrap(True)
+                        sl.addWidget(field_label, 1)
                         sl.addWidget(self._control(field))
                         section.body.addWidget(setting)
                         rows.append((field[1], setting))
@@ -713,13 +811,48 @@ class SettingsWindow(QWidget):
             w.setAlignment(Qt.AlignRight)
             w.valueChanged.connect(lambda v, k=key: self._set(k, v))
             self.setters[key] = lambda v, w=w: self._silent(w, w.setValue, v)
+        elif kind == "styles":
+            w = QPushButton(objectName="secondary")
+            w.setProperty("stylePicker", True)
+            menu = QMenu(w)
+            menu.setObjectName("styleMenu")
+            choices = QFrame(objectName="styleChoices")
+            grid = QGridLayout(choices)
+            group = QButtonGroup(choices)
+            for index, style in enumerate(f[3]):
+                choice = QPushButton(style, objectName="nav")
+                choice.setCheckable(True)
+                group.addButton(choice)
+                grid.addWidget(choice, index // 2, index % 2)
+            action = QWidgetAction(menu)
+            action.setDefaultWidget(choices)
+            menu.addAction(action)
+            w.setMenu(menu)
+
+            def select_style(style):
+                w.setText(style)
+                for button in group.buttons():
+                    button.setChecked(button.text() == style)
+
+            def choose_style(button):
+                menu.close()
+                select_style(button.text())
+                self._set(key, button.text())
+
+            group.buttonClicked.connect(choose_style)
+            self.setters[key] = select_style
         elif kind == "combo":
             w = QComboBox()
             w.addItems(f[3])
+            if key == "look.background":
+                self.background_combo = w
+                w.setIconSize(QSize(32, 16))
             w.currentTextChanged.connect(lambda v, k=key: self._set(k, v))
             self.setters[key] = lambda v, w=w: self._silent(w, w.setCurrentText, v)
         elif kind == "screen":
             w = QComboBox()
+            w.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            w.setMinimumContentsLength(12)
             self.screen_combo = w
             w.currentIndexChanged.connect(lambda i, w=w, k=key: self._set(k, w.itemData(i) or ""))
             self.setters[key] = self._select_screen
@@ -770,6 +903,7 @@ class SettingsWindow(QWidget):
         w.blockSignals(True)
         w.setCurrentIndex(i if i >= 0 else 0)  # сохранённый экран не подключён — «Основной»
         w.blockSignals(False)
+        self.screen_description.setText(w.currentText())
 
     def _identify_screens(self):
         """Крупные номера на каждом экране на 2,5 секунды — как «Определить» в настройках Windows."""
@@ -786,29 +920,6 @@ class SettingsWindow(QWidget):
             m.show()
             self._marks.append(m)
         QTimer.singleShot(2500, lambda: [m.close() for m in self._marks])
-
-    def _blocks_list(self):
-        lst = SortableList()
-        for pid, title, icon in BLOCKS:
-            row = QFrame(objectName="row")
-            row.setFixedHeight(42)
-            rl = QHBoxLayout(row)
-            rl.setContentsMargins(24, 0, 24, 0)
-            rl.setSpacing(12)
-            handle = DragHandle()
-            rl.addWidget(handle)
-            rl.addWidget(QLabel(f"{icon}   {title}"))
-            rl.addStretch()
-            lst.add(pid, row, handle)
-        lst.reordered.connect(lambda keys, src=lst: self._set_blocks(keys, src))
-        self.block_lists.append(lst)
-        return lst
-
-    def _set_blocks(self, keys, source):
-        for lst in self.block_lists:
-            if lst is not source:  # перетаскиваемый список уже в нужном порядке
-                lst.set_order(keys)
-        self._set("layout.blocks", keys)
 
     @staticmethod
     def _silent(widget, setter, value):
@@ -829,7 +940,7 @@ class SettingsWindow(QWidget):
         h.addStretch()
         self.demo = QCheckBox("демо-данные")
         self.demo.setChecked(True)
-        self.demo.toggled.connect(self._tick)
+        self.demo.toggled.connect(self._update_live_preview)
         h.addWidget(self.demo)
         h.addSpacing(14)
         self.status_lbl = QLabel(objectName="muted")
@@ -882,6 +993,8 @@ class SettingsWindow(QWidget):
                 self.setters[key](self.draft[key])
         if key == "ui.theme":
             self._apply_theme(value)  # тема видна сразу, «Отмена» вернёт прежнюю
+        if key in ("look.style", "ui.theme"):
+            self._refresh_background_samples()
         if key == "ui.effects":
             self._sync_effects()
         if key.startswith("look.color_") and hasattr(self, "palette_picker"):
@@ -893,6 +1006,7 @@ class SettingsWindow(QWidget):
     def _load_controls(self):
         indication.normalize(self.draft)
         self._apply_theme(self.draft["ui.theme"])
+        self._refresh_background_samples()
         for key, setter in self.setters.items():
             setter(self.draft[key])
         if hasattr(self, "palette_picker"):
@@ -902,20 +1016,36 @@ class SettingsWindow(QWidget):
 
     def _sync_enabled(self):
         """Если блок выключен, его показатели становятся неактивными."""
+        position = self.draft["general.position"]
+        horizontal = Qt.AlignRight if position.endswith("справа") else Qt.AlignLeft
+        vertical = Qt.AlignTop if position.startswith("Вверху") else Qt.AlignBottom
+        self.position_preview.setAlignment(horizontal | vertical)
+        self.screen_description.setText(self.screen_combo.currentText())
+        style = self.draft["look.style"]
         for rows in self.page_rows.values():
             master = next((k for k, _ in rows if k.endswith(".show")), None)
             if master:
                 for k, row in rows:
                     if k != master:
                         row.setEnabled(bool(self.draft[master]))
+        if style in (config.DIAGNOSTIC_OVERLAY_STYLE, config.SENSOR_WIDGET_STYLE):
+            for k, row in self.page_rows["fps"]:
+                if k in ("fps.window", "stats.avg", "stats.low01"):
+                    row.setEnabled(False)
+        if style == config.DIAGNOSTIC_OVERLAY_STYLE:
+            for k, row in self.page_rows["ram"]:
+                if k == "ram.speed":
+                    row.setEnabled(False)
         # ручные цвета GPU и CPU работают только в палитре «Свои цвета»,
         # переключатель анимации — только у сезонных тем
         seasonal = bool(THEMES.get(self.draft["ui.theme"], {}).get("effect"))
-        for k, row in self.page_rows["look"]:
+        for k, row in self.page_rows["general"]:
             if k in ("look.color_gpu", "look.color_cpu"):
                 row.setEnabled(self.draft["look.palette"] == "custom")
             elif k in ("ui.effects", "look.overlay_effects"):
                 row.setEnabled(seasonal)
+            elif k == "look.dial_size":
+                row.setEnabled(self.draft["look.style"] == config.GAME_OVERLAY_STYLE)
 
         for pid, rows in self.page_rows.items():
             for k, row in rows:
@@ -936,16 +1066,32 @@ class SettingsWindow(QWidget):
 
     def showEvent(self, e):
         super().showEvent(e)
+        if not self.isMaximized() and not self.isFullScreen():
+            self._fit_to_screen(self.screen().availableGeometry())
         self.timer.start(500)
         self.effects.set_running(True)
         self.canvas.anim.set_running(True)
-        self._tick()
+        self._update_live_preview()
+
+    def _fit_to_screen(self, available):
+        frame = self.frameGeometry()
+        if available.contains(frame):
+            return
+        # Учитываем рамку и заголовок окна, в том числе при масштабировании Windows.
+        margins = frame.size() - self.size()
+        self.resize(self.size().boundedTo(available.size() - margins))
+        frame = self.frameGeometry()
+        x = max(available.left(), min(frame.left(), available.right() - frame.width() + 1))
+        y = max(available.top(), min(frame.top(), available.bottom() - frame.height() + 1))
+        self.move(x, y)
 
     def hideEvent(self, e):
         super().hideEvent(e)
+        self.history.clear()
         self.timer.stop()  # окно в трее — предпросмотр и анимацию не крутим
         self.effects.set_running(False)
         self.canvas.anim.set_running(False)
+        self.live_preview_changed.emit(False)
 
     def changeEvent(self, e):
         super().changeEvent(e)
@@ -953,21 +1099,29 @@ class SettingsWindow(QWidget):
             on = not self.isMinimized() and self.isVisible()
             self.effects.set_running(on)
             self.canvas.anim.set_running(on)
+            self._update_live_preview()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self.effects.setGeometry(self.rect())
 
+    def _update_live_preview(self):
+        visible = self.isVisible() and not self.isMinimized()
+        self.live_preview_changed.emit(visible and not self.demo.isChecked())
+        if visible:
+            self._tick()
+
     def _tick(self):
-        if self.isMinimized():
+        if not self.isVisible() or self.isMinimized():
             return
-        live = self.hub.get(self.draft)
-        snap = demo_snapshot(time.time()) if self.demo.isChecked() else live
-        if self._preview_demo != self.demo.isChecked():
+        demo = self.demo.isChecked()
+        snap = demo_snapshot(time.time()) if demo else self.hub.get(self.draft)
+        if self._preview_demo != demo:
             self.indicator = indication.Indicator()
-            self._preview_demo = self.demo.isChecked()
-        self.canvas.set_model(OverlayModel(snap, self.draft, self.indicator))
-        status = (live.get("fps") or {}).get("status")
+            self.history.clear()
+            self._preview_demo = demo
+        self.canvas.set_model(OverlayModel(snap, self.draft, self.indicator, history=self.history, demo=demo))
+        status = self.hub.fps_status
         self.sub_labels["fps"].setText(f"PresentMon: {status}" if status else "")
         self._refresh_diag()
 
@@ -1005,8 +1159,8 @@ class SettingsWindow(QWidget):
             lay.insertWidget(i, row)
             self._diag_widgets.append((dot, msg))
         problems = sum(level != "ok" for level, _ in diag)
-        b, icon, title = self.nav["diag"]
-        b.setText(f"{icon}   {title}" + (f"  ({problems})" if problems else ""))
+        b, _, title = self.nav["diag"]
+        b.setText(title + (f"  ({problems})" if problems else ""))
         self.sub_labels["diag"].setText("всё в порядке" if not problems else f"проблем: {problems}")
 
     def _copy_diag(self):
@@ -1054,12 +1208,24 @@ class SettingsWindow(QWidget):
         on = self.draft.get("ui.effects", True)
         self.effects.set_kind(THEME.get("effect") if on else None)
 
+    def _refresh_background_samples(self):
+        for index, name in enumerate(config.OVERLAY_BACKGROUNDS):
+            sample = QPixmap(64, 32)
+            painter = QPainter(sample)
+            painter.fillRect(sample.rect(), overlay_background(name, self.draft["ui.theme"], self.draft["look.style"]))
+            painter.setPen(QColor(255, 255, 255, 60))
+            painter.drawRect(sample.rect().adjusted(0, 0, -1, -1))
+            painter.end()
+            self.background_combo.setItemIcon(index, QIcon(sample))
+
     def _apply_theme(self, key):
         if key == self._theme_key:
             return
         self._theme_key = key
         t = set_theme(key)
         self.setStyleSheet(build_qss(t))
+        for pid, (button, draggable, _) in self.nav.items():
+            button.setIcon(_nav_icon(pid, t, draggable))
         self.title_lbl.setText(f"<b>{APP_NAME[0]}</b> <b style='color:{t['accent']}'>{APP_NAME[1]}</b>")
         self._dark_titlebar(t["dark"])
         self._sync_effects()
