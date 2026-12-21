@@ -52,7 +52,7 @@ def _nav_icon(pid, theme, draggable):
 
 
 APP_NAME = ("PC", "Мониторинг")  # поменяйте на своё название
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 ACCENT = "#FF6A13"  # фирменный цвет иконки; цвета окна берутся из темы (themes.py)
 
 
