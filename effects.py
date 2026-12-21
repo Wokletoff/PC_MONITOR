@@ -13,10 +13,26 @@ import random
 import time
 
 from PySide6.QtCore import QObject, QPointF, QRect, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QTransform
 from PySide6.QtWidgets import QWidget
 
 EMBER_COLORS = ("#FF7A1A", "#FF9F1C", "#FFB347", "#A855F7")  # тыква, янтарь, фиолетовый
+LEAF_COLORS = ("#AAC7A8", "#91AF86", "#DCA88F")
+LEAF_SHAPE = QPainterPath(QPointF(-1, 0))
+LEAF_SHAPE.cubicTo(-0.4, -0.58, 0.42, -0.54, 1, 0)
+LEAF_SHAPE.cubicTo(0.32, 0.48, -0.42, 0.5, -1, 0)
+LEAF_SHAPE.closeSubpath()
+# A notched petal repeated around the centre gives the blossom its silhouette.
+_petal = QPainterPath(QPointF(0, 0))
+_petal.cubicTo(-0.45, -0.38, -0.39, -1.08, -0.13, -0.96)
+_petal.lineTo(0, -0.82)
+_petal.lineTo(0.13, -0.96)
+_petal.cubicTo(0.39, -1.08, 0.45, -0.38, 0, 0)
+BLOSSOM_SHAPE = QPainterPath()
+for angle in range(0, 360, 72):
+    BLOSSOM_SHAPE.addPath(QTransform().rotate(angle).map(_petal))
+FALLING_SHAPES = {"leaves": LEAF_SHAPE, "blossoms": BLOSSOM_SHAPE}
+FALLING_COLORS = {"leaves": LEAF_COLORS, "blossoms": ("#FFD5E4", "#FFB3CC", "#F492BC")}
 _FONTS = {}
 
 
@@ -55,7 +71,7 @@ class ParticleSystem:
     # ---------- «хаотичный» поток появления ----------
     def _rate(self, dt):
         t = self._t
-        base = 7.0 if self.kind == "snow" else 4.5
+        base = {"snow": 7.0, "leaves": 1.8, "blossoms": 1.8}.get(self.kind, 4.5)
         wave = 1 + 0.45 * math.sin(t * 0.23 + self._ph[0]) + 0.25 * math.sin(t * 0.71 + self._ph[1])
         if t < self._burst_until:          # порыв
             wave *= 2.6
@@ -83,6 +99,14 @@ class ParticleSystem:
             p.amp, p.freq = random.uniform(5, 25) * k, random.uniform(0.3, 1.1)
             p.alpha = int((110 + (p.size / k - 9) * 12) * self.opacity)
             p.life, p.color = 0, None
+        elif self.kind in FALLING_SHAPES:
+            p.size = random.uniform(5, 9) * k
+            p.x = p.base_x = random.uniform(0, self.w) if x is None else x
+            p.y = -p.size
+            p.vy = random.uniform(24, 44) * (0.6 + 0.4 * k)
+            p.amp, p.freq = random.uniform(8, 23) * k, random.uniform(0.12, 0.26)
+            p.color = QColor(random.choice(FALLING_COLORS[self.kind]))
+            p.color.setAlphaF(0.62 * self.opacity)
         else:
             p.size = random.uniform(1.4, 3.2) * k
             p.x = p.base_x = random.uniform(0, self.w) if x is None else x
@@ -98,7 +122,7 @@ class ParticleSystem:
         for _ in range(int((35 if self.kind == "snow" else 20) * max(0.3, self.w / 1180))):
             self._spawn()
             p = self.parts[-1]
-            if self.kind == "snow":
+            if self.kind == "snow" or self.kind in FALLING_SHAPES:
                 p.y = random.uniform(0, self.h)
             else:
                 p.age = random.uniform(0.6, p.life * 0.7)
@@ -108,7 +132,7 @@ class ParticleSystem:
     def rect(self, p):
         if self.kind == "snow":
             return QRect(int(p.x) - 3, int(p.y - p.size) - 2, p.size + 6, p.size + 6)
-        r = int(p.size * 3) + 2
+        r = math.ceil(p.size if self.kind in FALLING_SHAPES else p.size * 3) + 2
         return QRect(int(p.x) - r, int(p.y) - r, 2 * r, 2 * r)
 
     def step(self, dt):
@@ -129,7 +153,7 @@ class ParticleSystem:
         for p in self.parts:
             p.age += dt
             p.y += p.vy * dt
-            if self.kind == "snow":
+            if self.kind == "snow" or self.kind in FALLING_SHAPES:
                 p.base_x += wind * dt * (p.size / 14)
                 if p.y > self.h + 20:
                     continue
@@ -154,6 +178,19 @@ class ParticleSystem:
                 p.setFont(_snow_font(s.size))
                 p.setPen(QColor(255, 255, 255, max(0, min(255, s.alpha))))
                 p.drawText(QPointF(s.x, s.y), "*")
+        elif self.kind in FALLING_SHAPES:
+            p.setPen(Qt.NoPen)
+            for s in self.parts:
+                if clip is not None and not clip.intersects(self.rect(s)):
+                    continue
+                sway = math.sin(math.tau * s.freq * s.age + s.phase)
+                p.save()
+                p.translate(s.x, s.y)
+                p.rotate(30 + 50 * sway)
+                p.scale(s.size, s.size * (0.7 + 0.3 * sway))
+                p.setBrush(s.color)
+                p.drawPath(FALLING_SHAPES[self.kind])
+                p.restore()
         else:
             p.setPen(Qt.NoPen)
             for s in self.parts:
