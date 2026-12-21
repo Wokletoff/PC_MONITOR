@@ -16,8 +16,18 @@ COMPACT_OVERLAY_STYLE = "Плитки"
 VERTICAL_PANEL_STYLE = "Колонка"
 DIAGNOSTIC_OVERLAY_STYLE = "Время кадра"
 SENSOR_WIDGET_STYLE = "Мини-виджет"
+LINES_STYLE = "Линии"
+COLUMNS_STYLE = "Две колонки"
+METALLIC_FINISHES = {
+    "Сапфир": ("#08162B", "#153969", "#30639A"),
+    "Вишня": ("#260F1C", "#531F35", "#893A50"),
+    "Бронза": ("#231911", "#503526", "#795335"),
+}
+DEEP_INDIGO = "Глубокий индиго"
+OVERLAY_BACKGROUNDS = ["Стандартный", DEEP_INDIGO, "В цвет темы", "Графит", "Сланец", "Тёплый серый",
+                       *METALLIC_FINISHES]
 OVERLAY_STYLES = [CLASSIC_OVERLAY_STYLE, GAME_OVERLAY_STYLE, COMPACT_OVERLAY_STYLE, VERTICAL_PANEL_STYLE,
-                  DIAGNOSTIC_OVERLAY_STYLE, SENSOR_WIDGET_STYLE]
+                  DIAGNOSTIC_OVERLAY_STYLE, SENSOR_WIDGET_STYLE, LINES_STYLE, COLUMNS_STYLE]
 _OLD_OVERLAY_STYLES = {
     "Классика": CLASSIC_OVERLAY_STYLE,
     "Классический список": CLASSIC_OVERLAY_STYLE,
@@ -48,6 +58,7 @@ DEFAULTS = {
     "ui.effects": True,            # анимация сезонных тем в окне настроек
     "look.overlay_effects": True,  # анимация сезонных тем на фоне оверлея
     "look.style": CLASSIC_OVERLAY_STYLE,
+    "look.background": OVERLAY_BACKGROUNDS[0],
     "look.dial_size": DIAL_SIZE_RANGE[1],
     "look.font_size": 12,
     "look.opacity": 80,
@@ -91,6 +102,12 @@ def sanitize(data):
     for k, v in data.items():
         if k not in DEFAULTS or type(v) is not type(DEFAULTS[k]):
             continue
+        if k == "look.palette" and v == "citrus":
+            v = "retro"
+        if k == "look.background" and v not in OVERLAY_BACKGROUNDS:
+            v = {"Высокий контраст": DEEP_INDIGO, "Титан": "Графит", "Изумруд": "Сланец", "Металлик по теме": "В цвет темы"}.get(v)
+            if v is None:
+                continue
         if k == "look.style":
             v = _OLD_OVERLAY_STYLES.get(v, v)
             if v not in OVERLAY_STYLES:

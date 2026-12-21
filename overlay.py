@@ -10,11 +10,12 @@ from typing import Optional
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPainterPath, QPen,
-                           QPixmap, QPolygonF)
+                           QGradient, QRadialGradient, QPixmap, QPolygonF)
 from PySide6.QtWidgets import QWidget
 
 from config import (COMPACT_OVERLAY_STYLE, DIAGNOSTIC_OVERLAY_STYLE, GAME_OVERLAY_STYLE,
-                    SENSOR_WIDGET_STYLE, VERTICAL_PANEL_STYLE)
+                    SENSOR_WIDGET_STYLE, VERTICAL_PANEL_STYLE, LINES_STYLE, COLUMNS_STYLE, METALLIC_FINISHES,
+                    DEEP_INDIGO)
 from effects import Animator
 from indication import Indicator, finite
 from metrics import GIB, METRICS, SECTION_TITLES, metric_reading
@@ -77,6 +78,7 @@ def vendor_of(name):
 PALETTES = {
     "vendor": {"name": "Фирменные"},       # цвета производителя, определяются по названию железа
     "custom": {"name": "Свои цвета"},      # цвета из пикеров ниже
+    "sage": {"name": "Лист и глина", "gpu": ("#A6D9AA", "#EFF8EB"), "cpu": ("#DCA88F", "#FFF1E8")},
     "aurora": {"name": "Сев. сияние", "gpu": ("#5EEAD4", "#F0FDFA"), "cpu": ("#A78BFA", "#F5F3FF")},
     "sunset": {"name": "Закат", "gpu": ("#FB923C", "#FFF7ED"), "cpu": ("#F472B6", "#FDF2F8")},
     "fire_ice": {"name": "Лёд и пламя", "gpu": ("#60A5FA", "#EFF6FF"), "cpu": ("#F87171", "#FEF2F2")},
@@ -118,6 +120,42 @@ def palette_preview(key, cfg):
     cfg = dict(cfg, **{"look.palette": key})
     return (section_colors("gpu", {"name": "NVIDIA GeForce"}, cfg),
             section_colors("cpu", {"name": "AMD Ryzen"}, cfg))
+
+
+def metallic_finish(name, opacity=1.0):
+    colors = [QColor(code) for code in METALLIC_FINISHES[name]]
+    for color in colors:
+        color.setAlphaF(opacity)
+    shadow, base, shine = colors
+    # Рассеянный свет за верхним краем, в долях размера панели.
+    gradient = QRadialGradient(.17, -.32, 1.64)
+    gradient.setCoordinateMode(QGradient.ObjectBoundingMode)
+    gradient.setColorAt(0, shine.darker(135))
+    gradient.setColorAt(.32, base.darker(150))
+    gradient.setColorAt(.83, shadow)
+    gradient.setColorAt(1, shadow)
+    return gradient
+
+
+SOLID_BACKGROUNDS = {DEEP_INDIGO: "#19183D", "Графит": "#151517", "Сланец": "#121B24", "Тёплый серый": "#201C19"}
+
+
+def overlay_background(name, theme, style, opacity=1.0):
+    if name in METALLIC_FINISHES:
+        return metallic_finish(name, opacity)
+    if name == "В цвет темы":
+        tint = QColor(THEMES.get(theme, THEMES["graphite"])["accent"])
+        bg = QColor(*(round(15 + channel * .075) for channel in tint.getRgb()[:3]))
+    elif name in SOLID_BACKGROUNDS:
+        bg = QColor(SOLID_BACKGROUNDS[name])
+    elif style in (DIAGNOSTIC_OVERLAY_STYLE, GAME_OVERLAY_STYLE, SENSOR_WIDGET_STYLE):
+        bg = QColor("#171717")
+    elif style in (COMPACT_OVERLAY_STYLE, VERTICAL_PANEL_STYLE):
+        bg = QColor(14, 15, 19)
+    else:
+        bg = QColor(12, 12, 14)
+    bg.setAlphaF(opacity)
+    return bg
 
 
 def overlay_effect(cfg):
@@ -208,7 +246,12 @@ class OverlayModel:
         self.vertical_panel = cfg.get("look.style") == VERTICAL_PANEL_STYLE
         self.diagnostic = cfg.get("look.style") == DIAGNOSTIC_OVERLAY_STYLE
         self.sensor_widget = cfg.get("look.style") == SENSOR_WIDGET_STYLE
+        self.columns = cfg.get("look.style") == COLUMNS_STYLE
+        self.flow = self.columns or cfg.get("look.style") == LINES_STYLE
         self.padding = 10 if self.diagnostic or self.game_bench else 5 if self.compact else 8 if self.vertical_panel else PAD
+        if self.flow:
+            self.padding = 9
+            self.flow_width = max(cfg["look.width"] - 2 * self.padding, 16 * cfg["look.font_size"])
         if self.sensor_widget:
             self.padding = 9
             self.sensor_widget_width = cfg["look.width"] - 2 * self.padding
@@ -548,6 +591,24 @@ class OverlayModel:
         value = fps.get("fps")
         color = cfg["look.color_fps"] if value is not None else WHITE
         latency = f"{_n(fps.get('latency'), '{:.1f}')} мс"
+        if self.flow:
+            if rows:
+                rows.append(("sep",))
+            rows.append(("title", f"{_n(value)} FPS", latency if cfg["fps.latency"] else "", color))
+            line = ""
+            for label, key in stats:
+                item = f"{label} {_n(fps.get(key))}"
+                candidate = f"{line}    {item}" if line else item
+                if line and self.m["small"].horizontalAdvance(candidate) > self.flow_width:
+                    rows.append(("small", line))
+                    line = item
+                else:
+                    line = candidate
+            if line:
+                rows.append(("small", line))
+            if cfg["fps.window"]:
+                rows.append(("small", self.m["small"].elidedText(fps.get("process") or "—", Qt.ElideMiddle, self.flow_width)))
+            return
         if self.compact:
             items = [f"{label} {_n(fps.get(key))}" for label, key in stats]
             if cfg["fps.window"]:
@@ -574,7 +635,7 @@ class OverlayModel:
             return
         d = self.snap.get(sec) or {}
         color, value_color = section_colors(sec, d, cfg)
-        if not self.compact:
+        if not self.compact and not self.flow:
             if rows:
                 rows.append(("sep",))
             title = "ОЗУ" if sec == "ram" else short_name(d.get("name")) or SECTION_TITLES[sec]
@@ -586,6 +647,14 @@ class OverlayModel:
             if m and cfg[f"{sec}.{key}"]:
                 value = m[2](d) or "—"
                 status_color = self.indicator.color(sec, key, d, value_color)
+                if self.flow:
+                    label = COMPACT_LABELS.get(key, m[1])
+                    if key == "fan_rpm":
+                        label = "Обороты"
+                    if metric_reading(sec, key, d) is None:
+                        value = "—"
+                    cards.append((label, value, status_color))
+                    continue
                 if self.compact:
                     label = TILE_LABELS.get(key, COMPACT_LABELS.get(key, m[1]))
                     if sec == "gpu" and key == "clock":
@@ -605,6 +674,11 @@ class OverlayModel:
                                   status_color, highlight, bar, marker, color))
                     continue
                 rows.append(("kv", m[1], value, color, status_color))
+        if cards and self.flow:
+            if rows:
+                rows.append(("sep",))
+            rows.append(self._flow_section(COMPACT_SECTIONS[sec], color, cards))
+            return
         if cards:
             rows.append(("tile_heading", "DRAM" if sec == "ram" else COMPACT_SECTIONS[sec], color))
             line, used = [], 0
@@ -616,6 +690,23 @@ class OverlayModel:
                 used += card[0]
             if line:
                 rows.append(("cards", line))
+
+    def _flow_section(self, title, color, fields):
+        label, value = self.m["small"], self.m["val"]
+        if self.columns:
+            cell = max(max(label.horizontalAdvance(name), value.horizontalAdvance(text))
+                       for name, text, _ in fields)
+            width = max(self.flow_width, label.height() + 24 + 2 * cell)
+            lines = [fields[i:i + 2] for i in range(0, len(fields), 2)]
+            height = len(lines) * (label.height() + value.height() + 4)
+            height = max(height, self.m["small_bold"].horizontalAdvance(title) + 8)
+        else:
+            widest = max(label.horizontalAdvance(name) + value.horizontalAdvance(" " + text)
+                         for name, text, _ in fields)
+            width = max(self.flow_width, widest + 12)
+            lines = self._pack_panel_fields(fields, value, label, width - 10, color)
+            height = label.height() + 3 + len(lines) * (value.height() + 3)
+        return ("flow", title, color, lines, width, height)
 
     def _trend_arrow(self, section, key, reading):
         if self.demo:
@@ -668,6 +759,8 @@ class OverlayModel:
     # ---------- размеры ----------
     def _row_h(self, r):
         k = r[0]
+        if k == "flow":
+            return r[5]
         if k == "sensor_widget_fps":
             count = bool(r[2]) + bool(r[3])
             return max(self.m["big"].height(), count * self.m["small_bold"].height()) + 2
@@ -722,6 +815,8 @@ class OverlayModel:
 
     def _row_w(self, r):
         k = r[0]
+        if k == "flow":
+            return r[4]
         if k == "sensor_widget_fps":
             details = max(self.m["small_bold"].horizontalAdvance(r[2]), self.m["small"].horizontalAdvance(r[3]))
             return self.m["big"].horizontalAdvance(r[1]) + details + 8
@@ -742,6 +837,8 @@ class OverlayModel:
         if k in ("diagnostic_graph", "diagnostic_hardware"):
             return self.diagnostic_width
         if k == "title":
+            if self.flow:
+                return self.m["big"].horizontalAdvance(r[1]) + 12 + self.m["val"].horizontalAdvance(r[2])
             return self.m["big"].horizontalAdvance(r[1]) + 30 + self.m["big"].horizontalAdvance(r[2])
         if k == "small":
             return self.m["small"].horizontalAdvance(r[1])
@@ -785,11 +882,8 @@ class OverlayModel:
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.TextAntialiasing)
 
-        if self.diagnostic or self.game_bench or self.sensor_widget:
-            bg = QColor("#171717")
-        else:
-            bg = QColor(14, 15, 19) if self.compact or self.vertical_panel else QColor(12, 12, 14)
-        bg.setAlphaF(cfg["look.opacity"] / 100)
+        bg = overlay_background(cfg.get("look.background"), cfg.get("ui.theme"),
+                                cfg.get("look.style"), cfg["look.opacity"] / 100)
         p.setPen(Qt.NoPen)
         p.setBrush(bg)
         radius = cfg["look.radius"]
@@ -865,6 +959,15 @@ class OverlayModel:
                         p.setPen(QColor(value_color))
                         p.drawText(values.adjusted(offset, 0, 0, 0), left, value)
                     values.translate(0, line_height)
+            elif k == "flow":
+                self._draw_flow(p, rect, r)
+            elif k == "title" and self.flow:
+                p.setFont(self.f["big"])
+                p.setPen(QColor(r[3]))
+                p.drawText(rect, left, r[1])
+                p.setFont(self.f["val"])
+                p.setPen(WHITE)
+                p.drawText(rect, right, r[2])
             elif k == "title":
                 p.setFont(self.f["big"])
                 p.setPen(WHITE)
@@ -913,6 +1016,46 @@ class OverlayModel:
             else:
                 self._graph(p, QRectF(x0, y + 6, x1 - x0, cfg["graph.height"]))
             y += h
+
+    def _draw_flow(self, p, rect, row):
+        _, title, color, lines, _, height = row
+        accent = QColor(color)
+        label_h, value_h = self.m["small"].height(), self.m["val"].height()
+        p.setFont(self.f["small_bold"])
+        p.setPen(accent)
+        if self.columns:
+            band = label_h + 5
+            tint = QColor(accent)
+            tint.setAlpha(32)
+            p.fillRect(QRectF(rect.left(), rect.top(), band, height), tint)
+            p.save()
+            p.translate(rect.left(), rect.bottom())
+            p.rotate(-90)
+            p.drawText(QRectF(0, 0, height, band), Qt.AlignCenter, title)
+            p.restore()
+            pitch = (rect.width() - band - 8) / 2
+            for i, line in enumerate(lines):
+                y = rect.top() + i * (label_h + value_h + 4)
+                for j, (name, text, status) in enumerate(line):
+                    x = rect.left() + band + 8 + j * pitch
+                    p.setFont(self.f["small"])
+                    p.setPen(accent)
+                    p.drawText(QRectF(x, y, pitch, label_h), Qt.AlignLeft, name)
+                    p.setFont(self.f["val"])
+                    p.setPen(QColor(status))
+                    p.drawText(QRectF(x, y + label_h, pitch, value_h), Qt.AlignLeft, text)
+        else:
+            p.fillRect(QRectF(rect.left(), rect.top(), 2, height), accent)
+            area = rect.adjusted(9, 0, 0, 0)
+            p.drawText(area, Qt.AlignLeft | Qt.AlignTop, title)
+            area.setHeight(value_h + 3)
+            area.translate(0, label_h + 3)
+            for line in lines:
+                for text, ink, offset, is_label in line:
+                    p.setFont(self.f["small" if is_label else "val"])
+                    p.setPen(QColor(ink))
+                    p.drawText(area.adjusted(offset, 0, 0, 0), Qt.AlignLeft | Qt.AlignVCenter, text)
+                area.translate(0, value_h + 3)
 
     def _draw_panel(self, p, rect, section):
         left = Qt.AlignLeft | Qt.AlignVCenter
@@ -1204,7 +1347,7 @@ class OverlayModel:
 
     def _graph(self, p, rect):
         p.save()
-        if not (self.compact or self.vertical_panel):
+        if not (self.compact or self.vertical_panel or self.flow):
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(0, 0, 0, 180))
             p.drawRect(rect)
@@ -1214,15 +1357,16 @@ class OverlayModel:
         if len(fts) >= 2:
             top = max(33.4, max(fts) * 1.15)
             self._draw_frametime_line(p, rect, fts, top, color)
-            label = f"{fts[-1]:.1f} ms"
+            label = f"{fts[-1]:.1f} мс" if self.flow else f"{fts[-1]:.1f} ms"
         else:
             label = "нет данных"
 
         f = QFont(self.f["small"])
         f.setBold(True)
         p.setFont(f)
-        p.setPen(color)
-        p.drawText(rect.adjusted(5, 0, 0, -4), Qt.AlignLeft | Qt.AlignBottom, label)
+        p.setPen(SOFT if self.flow else color)
+        alignment = Qt.AlignTop if self.flow else Qt.AlignBottom
+        p.drawText(rect.adjusted(5, 0, 0, -4), Qt.AlignLeft | alignment, label)
         p.restore()
 
 
